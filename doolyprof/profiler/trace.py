@@ -493,11 +493,12 @@ class TraceParser:
 
             # Module-state discriminator: instances of one class that differ in
             # configuration (sliding window vs full attention, KV-cache dtype,
-            # attention backend ...) land in separate groups. GPU kernel names
-            # are deliberately NOT part of the key: they vary with the traced
+            # attention backend ...) land in separate groups. In legacy mode,
+            # GPU kernel names are deliberately NOT part of the key: they vary with the traced
             # token count, and the state hash already separates every variant
             # they used to (audited 2026-10-29). Must match the signature hash
-            # fields in ModuleComparator._module_signature.
+            # fields in ModuleComparator._module_signature. Opt-in execution_key()
+            # additionally separates observed device work at the exact probe.
             #
             # For MODULE anchors (is_module=True), use the module's own hash.
             # For raw-op anchors (e.g. vllm::unified_kv_cache_update), inherit
@@ -514,6 +515,7 @@ class TraceParser:
                 state_hash,
                 info.dtype,
                 info.input_dtypes(),
+                info.execution_key(),
             )
 
             # dictionary of lists that group module infos by signature
@@ -527,6 +529,7 @@ class TraceParser:
             _state_hash,
             _dtype,
             _input_dtypes,
+            _execution_key,
         ), infos in groups.items():
             # use the first info as template since all have same signature
             template = infos[0]
@@ -559,6 +562,7 @@ class TraceParser:
                 instance_anchors=[i.hierarchy.anchor for i in infos
                                   if i.hierarchy is not None and i.hierarchy.anchor is not None],
                 launch_spec=template.launch_spec,
+                execution_fingerprint=template.execution_fingerprint,
             )
 
             # Add module_info to anchor event

@@ -16,6 +16,7 @@ import json
 from typing import Dict, List, Optional, Any, Tuple
 from dataclasses import dataclass, field
 from collections import defaultdict
+from doolyprof.profiler.execution import enabled as execution_fingerprint_enabled
 
 # choose which operation to import / profile
 # use_highest = True: use highest_cpu_op
@@ -536,8 +537,13 @@ class HierarchicalTraceParser:
                 # this makes the structure of Module and Op Events the same
                 if " DTYPES:" in name:
                     args['Input type'] = list(name.split(" DTYPES:")[1].replace("[","").replace("]","").split(", "))
-            elif cat == 'kernel':
-                # GPU kernel
+            elif cat == 'kernel' or (cat in ('gpu_memcpy', 'gpu_memset')
+                                    and execution_fingerprint_enabled()):
+                # Strict execution checking also attributes device transfers
+                # and memset via the same External-id linkage as kernels.
+                # Keep the original kind; legacy anchor discovery is unchanged
+                # unless the opt-in mode is enabled.
+                args = dict(args, execution_kind=cat)
                 event_cat = 'kernel'
                 event_name = name
             else:

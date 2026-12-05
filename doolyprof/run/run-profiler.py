@@ -103,6 +103,9 @@ def parse_args() -> argparse.Namespace:
                         help="GPU device ID to use (default: 0)")
     parser.add_argument("--overwrite", action="store_true",
                         help="Force re-profiling even if signatures already exist in database")
+    parser.add_argument("--execution-fingerprint", action="store_true",
+                        help="Strict reuse guard: hash attributed device kernels/copies at the exact trace probe. "
+                             "Different probes or symbols reprofile; missing evidence fails. Experimental.")
     parser.add_argument("--profile-method", default="cuda_event",
                         choices=["cuda_event", "kineto", "wall_clock"],
                         help="Profiling method for network operations (default: cuda_event)")
@@ -246,6 +249,10 @@ def run_comm_profiler(models, dtype_str, tp_size, db_path, overwrite, profile_me
 
 def main() -> None:
     args = parse_args()
+    if args.execution_fingerprint:
+        # Inherited by spawned resolvers. Library users can set the same flag
+        # through DOOLY_EXECUTION_FINGERPRINT=1 before parsing any traces.
+        os.environ["DOOLY_EXECUTION_FINGERPRINT"] = "1"
     if len(args.models) != len(args.traces):
         raise SystemExit("--models and --traces must have the same length")
     # The trace parser reports a missing file and returns no ops, which left a
