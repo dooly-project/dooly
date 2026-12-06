@@ -715,6 +715,20 @@ def _debug_state(module, digest, fields):
     print(f"[STATE] {name} {digest} {fields!r}", flush=True)
 
 
+def _child_modules(attrs, prefix=""):
+    """(dotted path, module) of every module nested in the module whose ``vars`` are ``attrs``
+    (torch.nn.Module keeps its children in ``_modules``), depth first, in registration order."""
+    for name, child in (attrs.get("_modules") or {}).items():
+        if child is None:
+            continue
+        path = prefix + name
+        yield path, child
+        try:
+            yield from _child_modules(vars(child), path + ".")
+        except TypeError:
+            continue
+
+
 @functools.lru_cache(maxsize=None)
 def _engine_cache_dtype_literals():
     """The engine's own set of cache-dtype literals (empty if vLLM is absent)."""
@@ -817,17 +831,17 @@ def _engine_config_state(module, attrs, excluded, is_primitive, canonicalize):
 
     literals = _engine_cache_dtype_literals()
 
-    def canonical_value(v):
+    def canonical_value(v, owner=module):
         """Hashable form of an engine config value, or None to skip it.
         Cache-dtype literals are resolved against the owning layer
-        (``module``), which is where vLLM stores the resolved
-        ``kv_cache_torch_dtype``; the backend impl only keeps the string."""
+        (``owner``, by default ``module``), which is where vLLM stores the
+        resolved ``kv_cache_torch_dtype``; the backend impl only keeps the string."""
         if is_primitive(v):
             return canonicalize(v)
         if isinstance(v, enum.Enum):
             return ("enum", type(v).__name__, canonicalize(v.value))
         if isinstance(v, str):
-            return _canonical_cache_dtype(v, module) if v in literals else None
+            return _canonical_cache_dtype(v, owner) if v in literals else None
         if isinstance(v, torch.Tensor):
             # Learned/derived per-layer tensors (sinks, alibi slopes): the
             # kernel path depends on their presence and shape, not values.
@@ -844,21 +858,36 @@ def _engine_config_state(module, attrs, excluded, is_primitive, canonicalize):
 
     # 2. The backend implementation's constructor contract (vLLM
     #    AttentionImpl and subclasses store their __init__ args on self).
-    impl = attrs.get("impl")
-    if impl is not None and not isinstance(impl, (str, bytes)):
+    def impl_state(impl, owner, prefix):
         # The implementation class IS the backend (FlashAttentionImpl,
         # FlashInferImpl, TritonAttentionImpl, ...). Several backends share
         # one constructor contract, so the class name must be explicit.
-        out.append(("impl.class", type(impl).__qualname__))
+        items = [(prefix + "class", type(impl).__qualname__)]
         for name in _init_param_names(type(impl)):
             if not hasattr(impl, name):
                 continue
-            cv = canonical_value(getattr(impl, name))
+            cv = canonical_value(getattr(impl, name), owner)
             if cv is not None:
-                out.append(("impl." + name, cv))
+                items.append((prefix + name, cv))
         # What the run pinned beyond the constructor contract (pin_impl_settings).
         for name, value in sorted(_PINNED_IMPL_SETTINGS.items()):
-            out.append(("impl.pinned." + name, canonical_value(value)))
+            items.append((prefix + "pinned." + name, canonical_value(value, owner)))
+        return items
+
+    impl = attrs.get("impl")
+    if impl is not None and not isinstance(impl, (str, bytes)):
+        out.extend(impl_state(impl, module, "impl."))
+    else:
+        # 2b. A module that runs an attention layer inside it (Qwen3NextAttention
+        #     wraps its Attention child with projections, norms and a gate) runs
+        #     that layer's backend, and is profiled whole: the implementations of
+        #     the layers it contains join its state, keyed by their path in it, so
+        #     that the wrapper under another backend or FlashAttention version is
+        #     another operation. Modules containing no such layer are unchanged.
+        for path, sub in _child_modules(attrs):
+            sub_impl = getattr(sub, "impl", None)
+            if sub_impl is not None and not isinstance(sub_impl, (str, bytes)):
+                out.extend(impl_state(sub_impl, sub, "child." + path + ".impl."))
 
     # 3. Cache dtypes read from an attached vLLM CacheConfig (Mamba mixers
     #    read ``mamba_cache_dtype`` / ``mamba_ssm_cache_dtype`` from it).

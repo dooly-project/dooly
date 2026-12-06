@@ -247,6 +247,40 @@ def test_impl_class_in_state_hash():
     assert _extract_module_state_hash(a) != _extract_module_state_hash(b)
 
 
+def test_attention_inside_a_wrapper_splits_the_wrapper():
+    """A module profiled whole that runs an attention layer inside it (Qwen3NextAttention: gate,
+    norms and projections around its Attention child) hashes with that layer's backend: under
+    FlashAttention and FlashInfer, or two FlashAttention versions, it is two operations. Wrappers
+    without an attention layer, and the attention layer itself, hash as before."""
+    from doolyprof.tracer.hooks import pin_impl_settings
+
+    def wrapper(child):
+        w = types.SimpleNamespace(num_heads=16, head_dim=256, training=False)
+        w._modules = {"q_norm": types.SimpleNamespace(eps=1e-6, _modules={}), "attn": child}
+        return w
+
+    class OtherImpl(FakeImpl):
+        pass
+    a, b = attention_like(), attention_like()
+    b.impl = OtherImpl(32, 128, 0.088, 8, None, None, "auto", None, b.attn_type, None, None)
+    assert _extract_module_state_hash(wrapper(a)) != _extract_module_state_hash(wrapper(b))
+    try:
+        pin_impl_settings(flash_attn_version=2)
+        fa2 = _extract_module_state_hash(wrapper(attention_like()))
+        pin_impl_settings(flash_attn_version=4)
+        fa4 = _extract_module_state_hash(wrapper(attention_like()))
+    finally:
+        pin_impl_settings()
+    assert fa2 != fa4
+    # nested deeper still counts; a wrapper of plain modules hashes on its own attrs only
+    deep = types.SimpleNamespace(training=False, _modules={"inner": wrapper(attention_like())})
+    assert _extract_module_state_hash(deep) != ""
+    plain = types.SimpleNamespace(num_heads=16, head_dim=256, training=False,
+                                  _modules={"q_norm": types.SimpleNamespace(eps=1e-6, _modules={})})
+    canonical = (("head_dim", 256), ("num_heads", 16))
+    assert _extract_module_state_hash(plain) == hashlib.blake2b(repr(canonical).encode(), digest_size=6).hexdigest()
+
+
 def _moe_layer(**layout):
     import dataclasses
     from vllm.model_executor.layers.fused_moe.config import FusedMoEConfig, FusedMoEParallelConfig
