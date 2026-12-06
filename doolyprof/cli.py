@@ -4,6 +4,8 @@
                                 [--attention-backend B] [--flash-attn-version N] [--gpu-memory-cap F]
                                 [--max-batch-size N] [--max-seq-len N] [--profile-comm] [--gpus N]
                                 [--tracer-args=...] [--profiler-args=...]
+    python -m doolyprof.cli run-many --models-file FILE --out DIR [--db DB] [--gpus N] [--plan-only]
+                                     [--overwrite] [dooly run options, the default of every line]
     python -m doolyprof.cli trace   <run-tracer.py arguments>
     python -m doolyprof.cli profile <run-profiler.py arguments>
     python -m doolyprof.cli test    [suite ...]
@@ -23,7 +25,10 @@ them under runs/<run>/ next to the run's measurements, for debugging later. It r
 (docker/dooly-docker.sh sets it), else on GPUs nobody else is on: one, or with
 --profile-comm one per rank of the largest group (--gpus N to say how many).
 Results DB already has for this
-GPU and engine (e.g. imported from DoolyDB) are reused, not measured again. ``trace`` and ``profile`` pass
+GPU and engine (e.g. imported from DoolyDB) are reused, not measured again, shape by shape.
+``run-many`` profiles the models FILE lists (one per line, with its own dooly run options) into
+one database, one model per GPU: it traces and plans them all first, so that each shape any of
+them needs is measured once, by one run (see doolyprof/run_many.py). ``trace`` and ``profile`` pass
 their arguments to the scripts unchanged. ``test`` runs the unit and emulation
 suites in doolyprof/tests. ``export`` writes DB's measurements as a tree of CSV
 files under DIR (compute/<gpu>/<engine>/<backend>/<model>/<deployment>/ and
@@ -45,7 +50,7 @@ TRACER = os.path.join(ROOT, "run", "run-tracer.py")
 PROFILER = os.path.join(ROOT, "run", "run-profiler.py")
 SUITES = ["tracer_ops", "taint_parse", "signature_fields", "op_args", "triton_scope", "taint_config_cache",
           "moe_routing", "compile_wrapper", "subprocess_result", "dp_ep_emulation", "sp_moe_emulation",
-          "comm_emulation", "profiles", "cli_run", "cpu_pin", "jit_boundary", "shape_reuse"]
+          "comm_emulation", "profiles", "cli_run", "cpu_pin", "jit_boundary", "shape_reuse", "run_many"]
 
 
 def _script(path, args, log=None):
@@ -470,6 +475,9 @@ def main(argv=None):
     command, rest = argv[0], argv[1:]
     if command == "run":
         return cmd_run(rest)
+    if command == "run-many":
+        from doolyprof.run_many import cmd_run_many
+        return cmd_run_many(rest)
     if command == "trace":
         return _script(TRACER, rest)
     if command == "profile":

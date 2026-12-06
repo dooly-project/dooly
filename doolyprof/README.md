@@ -12,6 +12,7 @@ DoolyProf is part of [Dooly](../README.md). Run the commands below from the repo
 - [How it works](#how-it-works)
 - [Run it](#run-it): [with Docker](#with-docker) or [natively](#natively)
 - [Commands and options](#commands-and-options)
+- [Profiling several models](#profiling-several-models)
 - [Choosing GPUs](#choosing-gpus)
 - [What you get](#what-you-get): the run folder and the database
 - [Sharing results: export and import](#sharing-results-export-and-import)
@@ -40,7 +41,7 @@ Terms used throughout the docs:
 | **Operation** (signature) | One kind of computation, identified by its name, its input shapes and how they scale, and the kernels it runs. Operations with one name but different shapes or settings are separate *kinds* (e.g. a model's two MLP linear layers). |
 | **Deployment** | A model served one way: attention backend, tensor parallelism, model dtype, KV-cache dtype. |
 | **Device and engine** | The GPU a result was measured on (e.g. `nvidia-rtx-pro-6000-blackwell-server-edition`) and the serving engine with its version (e.g. `vllm-0.33.0`). |
-| **Reuse** | A run skips every operation the database already has for the same device and engine. Variants of one model share almost all operations (on a GPU where Qwen2.5-7B was measured, Qwen2.5-7B-Instruct measures 1 of its 13); different architectures share few. |
+| **Reuse** | A run measures only the batch shapes the database lacks for the same device and engine: an operation another model already measured is skipped, and a larger sweep after a smaller one measures just the new shapes. Variants of one model share almost all operations (on a GPU where Qwen2.5-7B was measured, Qwen2.5-7B-Instruct measures 1 of its 13); different architectures share few. |
 | **Tensor parallelism** | `--tp N` profiles one rank of an N-way split on a single GPU: the collectives become no-ops that report their shapes, so a 70B model at `--tp 4` is profiled on one GPU. Only `--profile-comm` needs real GPUs, one per rank. |
 
 ## Run it
@@ -115,6 +116,7 @@ python -m doolyprof.cli run --model Qwen/Qwen3-8B --out runs/qwen3-8b-fa3 --flas
 | Command | What it does |
 |---|---|
 | `run --model M --out DIR [options]` | Traces, then profiles. The usual command. |
+| `run-many --models-file FILE --out DIR [options]` | Profiles several models into one database, one per GPU, measuring each shape once ([below](#profiling-several-models)). |
 | `test [suite ...]` | Runs DoolyProf's test suites. |
 | `export --db DB --out DIR` | Writes the database's results as a tree of CSV files ([below](#sharing-results-export-and-import)). No GPU. |
 | `import DIR --db DB` | Merges such a tree into a database (created if missing). No GPU. |
@@ -141,6 +143,42 @@ Options of `run`:
 | `--profile-comm` | off | Also time the collectives on real groups of GPUs. |
 | `--gpus N` | 1, or the largest group with `--profile-comm` | How many free GPUs to take when `CUDA_VISIBLE_DEVICES` is not set. |
 | `--tracer-args=...` / `--profiler-args=...` | | Extra arguments for one stage, e.g. `--profiler-args=--overwrite`. Use the `=` form. |
+
+## Profiling several models
+
+`run-many` profiles the models a file lists into one database, one model per GPU at a time. It
+traces and plans all of them first, so that each batch shape any of them needs is measured once,
+by one model, and shapes the database already has are not measured at all:
+
+```bash
+cat > models.txt <<'EOF'
+Qwen/Qwen3.5-9B
+openai/gpt-oss-20b      --attention-backend TRITON_ATTN
+Qwen/Qwen3-30B-A3B      --gpu-memory-cap 0.95
+Qwen/Qwen2.5-72B        --tp 4
+EOF
+python -m doolyprof.cli run-many --models-file models.txt --out runs/v1 --attention-backend FLASHINFER
+```
+
+Each line is a model and, optionally, its own options of `run` (`--tp`, `--attention-backend`,
+`--flash-attn-version`, `--gpu-memory-cap`, `--max-seq-len`, `--profile-comm`, ...) and `--name`;
+the command line's options are every line's defaults. The four stages (trace and plan, plan,
+measure, write), the plan table and the output folders are described in
+[Profiling several models](../docker/README.md#profiling-several-models) of the Docker guide.
+Options of `run-many` beyond those of the lines:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--models-file` | (required) | One run per line: `MODEL [run options] [--name NAME]`; `#` starts a comment. |
+| `--out` | (required) | A folder per run (named after the model, its parallelism and backend, or `--name`), and `profile.db`. |
+| `--db` | `OUT/profile.db` | Database to write to and reuse results from. |
+| `--gpus N` | a GPU per run | How many GPUs to use: the ones `CUDA_VISIBLE_DEVICES` names, else free ones (as many as are free when fewer are). |
+| `--plan-only` | off | Trace and plan, print the plan, and stop. |
+| `--overwrite` | off | Measure every shape again instead of reusing the database's. |
+
+Only the coordinating process touches the database, so runs never race on it: the database ends
+up as if the models had been profiled one after another with `run --db`. A run that fails leaves
+the shapes it was given unmeasured; the same command again measures them.
 
 ## Choosing GPUs
 
@@ -271,6 +309,7 @@ split.
 ```
 doolyprof/
 ├── cli.py      # `python -m doolyprof.cli`: run, trace, profile, test, export, import, verify
+├── run_many.py # `run-many`: several models, one per GPU, each shape measured once
 ├── tracer/     # taint propagation through PyTorch ops
 ├── profiler/   # layer profiling and operation capture
 ├── run/        # entry points: run-tracer, run-profiler, run-e2e; collective profilers

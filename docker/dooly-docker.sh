@@ -7,6 +7,7 @@
 #   docker/dooly-docker.sh run --model Qwen/Qwen3-0.6B --out /out/qwen3-0.6b
 #   docker/dooly-docker.sh --gpus 2 run --model Qwen/Qwen3-8B --tp 2 --out /out/qwen3 --profile-comm
 #   docker/dooly-docker.sh --devices 2,3 run --model Qwen/Qwen3-8B --tp 2 --out /out/qwen3 --profile-comm
+#   docker/dooly-docker.sh --gpus 4 run-many --models-file /out/models.txt --out /out/v1   (one model per GPU)
 #   docker/dooly-docker.sh test
 #   docker/dooly-docker.sh export --db /out/qwen3/profile.db --out /out/profiles   (no GPU; CSV tree)
 #   docker/dooly-docker.sh import /out/profiles --db /out/qwen3/profile.db         (no GPU)
@@ -206,7 +207,7 @@ fi
 
 under_out() {  # $1 must be a path under /out, the container's view of $DOOLY_OUT
   case $1 in /out/?*) return 0 ;; esac
-  echo "[dooly-docker] $2: '$1' must be a folder under /out/ (\$DOOLY_OUT, here $OUT)" >&2
+  echo "[dooly-docker] $2: '$1' must be under /out/ (\$DOOLY_OUT, here $OUT)" >&2
   exit 2
 }
 
@@ -292,6 +293,33 @@ if [ "${1:-}" = "run" ]; then  # the image is offline: say so before a GPU is cl
   fi
 fi
 
+anylink=0 runs=""
+if [ "${1:-}" = "run-many" ]; then  # the models file, read here: every model must be downloaded
+  file="" prev=""
+  for a in "$@"; do
+    case $a in --models-file=*) file=${a#--models-file=} ;; esac
+    [ "$prev" = "--models-file" ] && file=$a
+    prev=$a
+  done
+  under_out "$file" --models-file
+  host=$OUT/${file#/out/}
+  [ -f "$host" ] || { echo "[dooly-docker] --models-file $file: no file $host" >&2; exit 2; }
+  models=$(sed 's/#.*//' "$host" | awk 'NF { print $1 }')
+  runs=$(echo "$models" | grep -c .)
+  missing=$(for model in $models; do
+              [[ $model =~ ^[^/.][^/]*/[^/]+$ ]] && [ ! -d "$HF/hub/models--${model//\//--}" ] && echo "$model"
+            done)
+  if [ -n "$missing" ]; then
+    echo "[dooly-docker] not in $HF (the image works offline): run" >&2
+    for model in $missing; do echo "  docker/dooly-docker.sh download $model" >&2; done
+    exit 2
+  fi
+  # each run measures on one GPU; links matter only for collectives (--profile-comm)
+  if ! printf '%s\n' "$@" | grep -q -- '--profile-comm' && ! sed 's/#.*//' "$host" | grep -q -- '--profile-comm'; then
+    anylink=1
+  fi
+fi
+
 if [ -n "$DEVICES" ]; then
   count=$(nvidia-smi --query-gpu=index --format=csv,noheader | wc -l)
   seen=,
@@ -310,6 +338,7 @@ if [ -n "$DEVICES" ]; then
   fi
   N=$given
 fi
+N_GIVEN=$N
 N=${N:-1}
 mkdir -p "$OUT" "$CACHE" "$HF"   # before docker run -v, which would make them root-owned
 
@@ -333,6 +362,12 @@ free_gpus() {  # comma-separated indices of the GPUs nobody is on
   done
   (IFS=,; echo "${free[*]}")
 }
+
+if [ -n "$runs" ] && [ -z "$N_GIVEN" ]; then  # run-many: a GPU per run, as many as are free now (at least 1)
+  nfree=$(free_gpus | tr , '\n' | grep -c .)
+  N=$(( runs < nfree ? runs : nfree )); [ "$N" -ge 1 ] || N=1
+  echo "[dooly-docker] run-many: $runs run(s), $nfree free GPU(s): taking $N (--gpus N to choose)" >&2
+fi
 
 picker=1
 if ! command -v python3 >/dev/null || [ ! -f "$TOPO" ]; then
@@ -369,7 +404,7 @@ while :; do
     msg="waiting for GPU(s) $busy of --devices $DEVICES (in use or locked)"
   elif [ -z "$chosen" ]; then
     msg="waiting for $N free GPU(s) (free: ${free:-none})"
-  elif [ "$same" != 1 ] && [ -z "$DEVICES" ] && [ "${DOOLY_ANY_LINK:-0}" != 1 ]; then
+  elif [ "$same" != 1 ] && [ -z "$DEVICES" ] && [ "${DOOLY_ANY_LINK:-0}" != 1 ] && [ $anylink = 0 ]; then
     msg="waiting for $N free GPUs linked by $best like the machine's best: free GPUs $chosen are linked by $link (DOOLY_ANY_LINK=1 takes them)"
   elif claim "$chosen"; then
     break
@@ -381,7 +416,7 @@ while :; do
 done
 devices=$chosen
 [ -n "$link" ] && [ "$N" -gt 1 ] && echo "[dooly-docker] GPUs $devices linked by $link (the machine's best $N: $best)" >&2
-[ "$same" != 1 ] && echo "[dooly-docker] these GPUs are linked worse than the machine's best $N;" \
+[ "$same" != 1 ] && [ $anylink = 0 ] && echo "[dooly-docker] these GPUs are linked worse than the machine's best $N;" \
   "collectives measured on them are stored under the label of their own links" >&2
 echo "[dooly-docker] GPUs $devices -> $IMAGE $*" >&2
 

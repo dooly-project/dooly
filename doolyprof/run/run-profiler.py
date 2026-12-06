@@ -112,6 +112,17 @@ def parse_args() -> argparse.Namespace:
                         help="Force re-profiling of communication operations")
     parser.add_argument("--no-cuda-graph-comm", action="store_true",
                         help="No effect: the comm workers always run eager (enforce_eager=True)")
+    # dooly run-many (doolyprof/run_many.py) splits a run into its stages, one process each:
+    parser.add_argument("--plan-out", default=None,
+                        help="resolve the model and plan its ops' shapes, write them to this file, and stop")
+    parser.add_argument("--plan-in", default=None,
+                        help="profile the ops and shapes this file assigns to the model (run-many's global plan), "
+                             "without resolving or reading the database")
+    parser.add_argument("--results-out", default=None,
+                        help="write the results to this file instead of the database")
+    parser.add_argument("--write-results", default=None,
+                        help="write the results in this file (--results-out) to --db-path as one run (with --plan-in), measure the "
+                             "collectives with --profile-comm, and stop")
     parser.add_argument("--comm-timing", choices=["isolated", "amortized", "graph"], default="isolated",
                         help="Collective timing mode for the comm profiler: 'isolated' "
                              "(default, per-call synced median), 'amortized' (measure_iters "
@@ -259,6 +270,87 @@ def run_comm_profiler(models, dtype_str, tp_size, db_path, overwrite, profile_me
         os.unlink(collective_ops_path)
 
 
+def _dump(path, data):
+    import pickle
+    tmp = f"{path}.tmp"
+    with open(tmp, "wb") as f:
+        pickle.dump(data, f)
+    os.replace(tmp, path)
+
+
+def _load(path):
+    import pickle
+    with open(path, "rb") as f:
+        return pickle.load(f)
+
+
+def _profiler(args, dtype, stack, profile_output, db_path):
+    return Profiler(
+        output_path=str(profile_output),
+        workload_mode=args.workload_mode,
+        max_batch_size=args.max_batch_size,
+        max_seq_len=args.max_seq_len,
+        test_counts=args.test_counts,
+        force_prefill_kernel=args.force_prefill_kernel,
+        attention_backend=args.attention_backend,
+        flash_attn_version=args.flash_attn_version,
+        quantization=args.quantization,
+        world_config={"tp": args.tp, "pp": 1, "dp": args.dp,
+                      "ep": args.tp * args.dp if args.enable_expert_parallel else 1},
+        dtype=dtype,
+        db_path=db_path,
+        gpu=args.gpu,
+        kv_cache_dtype=args.kv_cache_dtype,
+        gpu_memory_cap=args.gpu_memory_cap,
+        stack=stack,
+    )
+
+
+def _profile_comm(args, models):
+    # Run comm profiling in separate processes (no fake TP). Every recorded
+    # call is replayed on a real group of the size it ran on: TP x DP traces
+    # mix groups (TP all-reduces on tp ranks, an EP dispatch over tp * dp),
+    # so there is one real engine per recorded group size, and each run
+    # skips the calls recorded on groups of another size.
+    from doolyprof.profiler.comm_args import parse_comm_args
+    group_sizes = sorted({int(parse_comm_args(op.hierarchy.anchor.args.get('comm_args')).get('world_size')
+                              or args.tp) for op in models[0].collective_ops} - {1})
+    visible = torch.cuda.device_count()
+    for comm_world in group_sizes:
+        if comm_world > visible:
+            print(f"[WARN] Calls recorded on {comm_world}-rank groups are not profiled: "
+                  f"{visible} GPU(s) visible (--gpu)")
+            continue
+        run_comm_profiler(
+            models=models,
+            dtype_str=args.dtype,
+            tp_size=comm_world,
+            db_path=args.db_path,
+            overwrite=args.overwrite_comm,
+            profile_method=args.profile_method,
+            use_cuda_graph=not args.no_cuda_graph_comm,  # Default True unless disabled
+            comm_timing=args.comm_timing,
+        )
+
+
+def _apply_plan(models, plan_path):
+    """Set each model's ops from run-many's plan: ``plan["models"][name]`` holds ``profile``, the ops
+    it measures as (position, signature hash, signature json, shapes: None for the whole sweep), and
+    ``all``, every op as (position, signature hash, signature json); positions index the model's
+    resolved ops, which ``plan["resolved"]`` (written with --plan-out) holds with their callables."""
+    plan = _load(plan_path)
+    resolved = _load(plan["resolved"])
+    for model in models:
+        entry, ops = plan["models"][model.name], resolved[model.name]
+        model.all_resolved_ops = [(ops[p][0], ops[p][1], h, j) for p, h, j in entry["all"]]
+        model.to_profile_resolved = []
+        for p, h, j, shapes in entry["profile"]:
+            module, callable_obj = ops[p]
+            module.allowed_shapes = shapes
+            model.to_profile_resolved.append((module, callable_obj, h, j))
+        model.to_profile = [module for module, _, _, _ in model.to_profile_resolved]
+
+
 def main() -> None:
     args = parse_args()
     if len(args.models) != len(args.traces):
@@ -277,95 +369,98 @@ def main() -> None:
 
     mp.set_start_method("spawn", force=True)
 
-    result_queue = mp.Queue()
-
-    for i, model in enumerate(models):
-        print(f"[RUNNER] Starting RESOLVER for {model.name}...")
-        plan = {"tp": args.tp, "test_counts": args.test_counts, "workload_mode": args.workload_mode}
-        p = mp.Process(target=resolve_model, args=(model, dtype, args.attention_backend, args.flash_attn_version, args.quantization, args.max_seq_len, result_queue, args.gpu, args.kv_cache_dtype, args.max_batch_size, args.gpu_memory_cap, plan))
-        p.start()
-        from doolyprof.profiler.utils.procs import get_child_result
-        model.to_profile_resolved = get_child_result(p, result_queue, f"resolver for {model.name}")
-        p.join()
-
-        if p.exitcode != 0:
-            print(f"Run {i + 1} failed with exit code {p.exitcode}")
-            
     # What this run measures on (CUDA_VISIBLE_DEVICES is --gpu, so the first visible GPU is the
     # one profiled): results are stored, and reused, under its device and engine labels.
     from doolyprof.profiler import db as profile_db
     stack = profile_db.run_stack(args.attention_backend, args.flash_attn_version, argv=sys.argv)
     print(f"[RUNNER] device {stack['device']}, engine {stack['engine']}, backend {stack['backend']}")
 
-    # Compare modules across models
-    models[0].compare_with_many(models[1:], db_path=args.db_path, overwrite=args.overwrite,
-                                device=stack["device"], engine=stack["engine"])
-    
+    profile_output = Path(args.profile_output)
+    profile_output.parent.mkdir(parents=True, exist_ok=True)
+
+    if args.plan_in:
+        # run-many's global plan: the ops this model measures (each with the shapes it measures)
+        # and all of its ops, for model_operations; nothing is resolved again and the database is
+        # not read
+        _apply_plan(models, args.plan_in)
+    elif args.write_results or args.results_out:
+        raise SystemExit("--write-results and --results-out take the run's --plan-in")
+
+    if args.write_results:
+        # run-many's last stage: one run's results into the database (recorded with the stack of
+        # the process that measured them), then its collectives
+        saved = _load(args.write_results)
+        profiler = _profiler(args, dtype, saved.get("stack", stack), profile_output, args.db_path)
+        profiler.write_to_models_db(models)
+        profiler.write_to_results_db(saved["results"])
+        if profiler.run_id is not None:
+            os.environ["DOOLY_RUN_ID"] = str(profiler.run_id)  # the comm workers' rows carry it too
+        if models[0].collective_ops and len(models) == 1 and args.profile_comm:
+            _profile_comm(args, models)
+        return
+
+    if not args.plan_in:
+        result_queue = mp.Queue()
+        for i, model in enumerate(models):
+            print(f"[RUNNER] Starting RESOLVER for {model.name}...")
+            plan = {"tp": args.tp, "test_counts": args.test_counts, "workload_mode": args.workload_mode}
+            p = mp.Process(target=resolve_model, args=(model, dtype, args.attention_backend, args.flash_attn_version, args.quantization, args.max_seq_len, result_queue, args.gpu, args.kv_cache_dtype, args.max_batch_size, args.gpu_memory_cap, plan))
+            p.start()
+            from doolyprof.profiler.utils.procs import get_child_result
+            model.to_profile_resolved = get_child_result(p, result_queue, f"resolver for {model.name}")
+            p.join()
+
+            if p.exitcode != 0:
+                print(f"Run {i + 1} failed with exit code {p.exitcode}")
+
+        if args.plan_out:
+            # run-many's first stage: the resolved ops with the shapes they need, for its global
+            # plan. The planner reads only the ops (ModuleInfo: plain data), so the callables,
+            # which may need the engine's extensions loaded to unpickle, go in a file of their own
+            # that only this script reads back (--plan-in).
+            resolved = os.path.abspath(args.plan_out) + ".resolved"
+            _dump(resolved, {m.name: m.to_profile_resolved for m in models})
+            _dump(args.plan_out, {"stack": stack, "resolved": resolved,
+                                  "models": {m.name: [module for module, _ in m.to_profile_resolved]
+                                             for m in models}})
+            print(f"[RUNNER] Wrote the plan of {len(models)} model(s) to {args.plan_out}")
+            return
+
+        # Compare modules across models
+        models[0].compare_with_many(models[1:], db_path=args.db_path, overwrite=args.overwrite,
+                                    device=stack["device"], engine=stack["engine"])
+
     print("Profiling Plan (Computation): ")
-    
+
     for model in models:
         print(f"Model: {model.name}\n Modules to Profile: {len(model.to_profile)}")
         for module in model.to_profile:
             print(f"  - {module.module_name}, {module.operation_name}")
         print()
 
-    profile_output = Path(args.profile_output)
-    profile_output.parent.mkdir(parents=True, exist_ok=True)
-
-    profiler = Profiler(
-        output_path=str(profile_output),
-        workload_mode=args.workload_mode,
-        max_batch_size=args.max_batch_size,
-        max_seq_len=args.max_seq_len,
-        test_counts=args.test_counts,
-        force_prefill_kernel=args.force_prefill_kernel,
-        attention_backend=args.attention_backend,
-        flash_attn_version=args.flash_attn_version,
-        quantization=args.quantization,
-        world_config={"tp": args.tp, "pp": 1, "dp": args.dp,
-                      "ep": args.tp * args.dp if args.enable_expert_parallel else 1},
-        dtype=dtype,
-        db_path=args.db_path,
-        gpu=args.gpu,
-        kv_cache_dtype=args.kv_cache_dtype,
-        gpu_memory_cap=args.gpu_memory_cap,
-        stack=stack,
-    )
-    if profiler.run_id is not None:
-        os.environ["DOOLY_RUN_ID"] = str(profiler.run_id)  # the comm workers' rows carry it too
-    
     import time
     start_time = time.perf_counter()
+
+    if args.results_out:
+        # run-many's profiling stage: measure, and leave the writing to its coordinator
+        profiler = _profiler(args, dtype, stack, profile_output, None)
+        results, _, _ = profiler._profile_models(models)
+        _dump(args.results_out, {"results": results, "stack": stack})
+        print(f"[RUNNER] Wrote {len(results)} results to {args.results_out}")
+        print(f"Profiling completed in {time.perf_counter() - start_time:.2f}s")
+        return
+
+    profiler = _profiler(args, dtype, stack, profile_output, args.db_path)
+    if profiler.run_id is not None:
+        os.environ["DOOLY_RUN_ID"] = str(profiler.run_id)  # the comm workers' rows carry it too
+
     profiler.profile(models)
-   
+
     # limit model to profile by one
     if models[0].collective_ops and len(models) == 1 and args.profile_comm:
-        # Run comm profiling in separate processes (no fake TP). Every recorded
-        # call is replayed on a real group of the size it ran on: TP x DP traces
-        # mix groups (TP all-reduces on tp ranks, an EP dispatch over tp * dp),
-        # so there is one real engine per recorded group size, and each run
-        # skips the calls recorded on groups of another size.
-        from doolyprof.profiler.comm_args import parse_comm_args
-        group_sizes = sorted({int(parse_comm_args(op.hierarchy.anchor.args.get('comm_args')).get('world_size')
-                                  or args.tp) for op in models[0].collective_ops} - {1})
-        visible = torch.cuda.device_count()
-        for comm_world in group_sizes:
-            if comm_world > visible:
-                print(f"[WARN] Calls recorded on {comm_world}-rank groups are not profiled: "
-                      f"{visible} GPU(s) visible (--gpu)")
-                continue
-            run_comm_profiler(
-                models=models,
-                dtype_str=args.dtype,
-                tp_size=comm_world,
-                db_path=args.db_path,
-                overwrite=args.overwrite_comm,
-                profile_method=args.profile_method,
-                use_cuda_graph=not args.no_cuda_graph_comm,  # Default True unless disabled
-                comm_timing=args.comm_timing,
-            )
-    
-    elapsed_s = time.perf_counter() - start_time    
+        _profile_comm(args, models)
+
+    elapsed_s = time.perf_counter() - start_time
     print(f"Profiling completed in {elapsed_s:.2f}s")
 
 if __name__ == "__main__":

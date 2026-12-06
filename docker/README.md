@@ -10,6 +10,7 @@ tokenizer. How DoolyProf works, and what its results mean:
 
 - [What you need](#what-you-need) and [Quick start](#quick-start)
 - [Example workloads](#example-workloads)
+- [Profiling several models](#profiling-several-models)
 - [FlashAttention versions](#flashattention-versions)
 - [On a Google Cloud GPU](#on-a-google-cloud-gpu)
 - [What you get](#what-you-get)
@@ -166,6 +167,64 @@ running an example again replaces them.
 
 ---
 
+## Profiling several models
+
+`run-many` profiles a list of models into one database, one model per GPU at a time. It traces
+and plans every model before measuring anything, so it knows which operations and batch shapes
+the models share: each shape any of them needs is measured once, by one model, and shapes the
+database already has (from earlier runs, or imported from DoolyDB) are not measured at all.
+
+List the models in a file under `./dooly-out/`, one per line, each followed by its own `run`
+options if it needs any (`#` starts a comment):
+
+```
+# dooly-out/models.txt
+Qwen/Qwen3.5-9B
+openai/gpt-oss-20b      --attention-backend TRITON_ATTN
+Qwen/Qwen3-30B-A3B      --gpu-memory-cap 0.95
+Qwen/Qwen2.5-72B        --tp 4
+```
+
+```bash
+docker/dooly-docker.sh download Qwen/Qwen3.5-9B openai/gpt-oss-20b Qwen/Qwen3-30B-A3B Qwen/Qwen2.5-72B
+docker/dooly-docker.sh --gpus 4 run-many --models-file /out/models.txt --out /out/v1 --attention-backend FLASHINFER
+```
+
+Options on the command line are the defaults of every line (here FlashInfer), and a line's own
+options win (gpt-oss uses Triton). Each model is profiled on one GPU, tensor parallelism
+emulated as in `run`, so a 72B model at `--tp 4` needs one GPU too. Without `--gpus` the script
+takes a GPU per model, or as many as are free (at least one). Links between the GPUs matter only
+when a line has `--profile-comm`.
+
+It works in four stages, and says when each starts:
+
+1. **Trace and plan.** Each model is traced and loaded on a GPU of its own, which lists the batch
+   shapes each of its operations will be measured at. Models are handed to GPUs as they free up.
+2. **Plan.** For each operation, the shapes the database lacks; each one goes to a single model,
+   the one that needs the most of them. A table shows, per model, how many shapes it needs, how
+   many the database already has, how many it measures itself and how many other models measure
+   for it. `--plan-only` stops here.
+3. **Measure.** The models with the most to measure go first, one per GPU.
+4. **Write.** One model at a time, in the file's order, its results go into the database with its
+   logs and trace, as if the models had been profiled one after another with `run --db`.
+
+Everything lands in `dooly-out/v1/`: `profile.db` (or the `--db` file, e.g. one DoolyDB was
+imported into) and a folder per model, named after the model, its parallelism and its backend
+(`Qwen3.5-9B-tp1-flashinfer/`, holding `trace/`, `trace.log`, `plan.log`, `profile.log`,
+`write.log`); `--name NAME` on a line names it yourself. The same model at two settings (e.g.
+`--tp 1` and `--tp 4`) is two lines. All models must run on one kind of GPU, since one database run
+covers one GPU type and engine.
+
+On 4 A100s, eight 7-30B models (three Llama-3.1-8B variants, Llama-3.1-8B at `--tp 2`, two
+Qwen2.5-7B variants, Command R7B and Qwen3-30B-A3B) took 5 minutes, against 10 minutes as one
+`run --db` after another, with the same 1281 measured shapes and latencies within the GPUs' noise.
+
+The run ends with a summary, one line per model. If a model fails, the others are still measured
+and written, and the script exits 1. Run the same command again to measure what the failed model
+was given: everything already written is reused.
+
+---
+
 ## FlashAttention versions
 
 The `FLASH_ATTN` backend comes in FlashAttention 2, 3 and 4, and which ones run depends on the GPU
@@ -182,7 +241,9 @@ docker/example.sh dense -- --flash-attn-version 3                  # the example
 Each version is a backend of its own in the results (`FLASH_ATTN-fa2`, `FLASH_ATTN-fa3`, ...), and
 part of the attention operation's signature, so one database can hold several versions: attention
 measured with one is never reused for another, while operations that do not depend on attention
-are shared. In an exported tree each version has its own folder. To run the
+are shared. In an exported tree each version has its own folder. DoolySim does not choose among
+versions yet (it picks a deployment by backend name): simulate from a database that holds one
+FlashAttention version per model. To run the
 other examples on FlashAttention too, add `--attention-backend FLASH_ATTN` after the `--`.
 
 ---
@@ -249,6 +310,7 @@ docker/dooly-docker.sh [--gpus N | --devices LIST] COMMAND [options]
 |---|---|
 | `download MODEL [MODEL ...]` | Downloads config and tokenizer files from Hugging Face into your cache. Uses no GPU. |
 | `run --model MODEL --out /out/NAME [options]` | Traces, then profiles. The usual command. |
+| `run-many --models-file /out/FILE --out /out/NAME [options]` | Profiles the models FILE lists into one database, one per GPU, measuring each shape once ([above](#profiling-several-models)). |
 | `test` | Runs DoolyProf's unit tests. |
 | `check-update` | Says whether Docker Hub has a newer image than your machine. |
 | `export --db /out/NAME/profile.db --out /out/profiles` | Writes the database's results as CSV files, one per operation, in a folder tree by GPU, engine, backend, model and deployment ([layout](../doolyprof/README.md#sharing-results-export-and-import)). Uses no GPU. |
@@ -265,7 +327,9 @@ docker/dooly-docker.sh [--gpus N | --devices LIST] COMMAND [options]
 (default 2), `--max-seq-len` (default 128), `--dtype`, `--gpu-memory-cap`, `--profile-comm`,
 `--db`, `--tracer-args=...` and `--profiler-args=...`. Here `--out` and `--db` must start with
 `/out/`, so they land in `./dooly-out/`. GPUs are chosen by the script ([below](#choosing-gpus)),
-not by `--gpus` of `run`.
+not by `--gpus` of `run`. `run-many` takes the same options as the defaults of every line of its
+file (which must be under `/out/` too), plus `--db`, `--plan-only` and `--overwrite` (measure every
+shape again).
 
 ---
 
@@ -294,6 +358,8 @@ and the locks are what keep runs off their GPUs. If none is free, it prints
   GPUs are free it waits for better ones; `DOOLY_ANY_LINK=1` takes them anyway.
 - `--devices 2,3` uses exactly those GPUs (numbers as `nvidia-smi` shows them), in that order.
   It waits while one of them is busy.
+- `run-many` takes one GPU per model in its file by default, or as many as are free when fewer
+  are (at least one), and takes them whatever their links unless a line has `--profile-comm`.
 
 Inside the container the chosen GPUs are numbered 0, 1, ... in the order chosen.
 
