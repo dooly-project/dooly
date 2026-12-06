@@ -5,6 +5,8 @@
 - an operation is measured once per batch shape: a run of another TP degree adds nothing, and
   export writes one row per batch shape of a database that has two
 - the profiler's reuse lookup sees only rows of its own device and engine
+- deployments that differ only in the backend's version (FLASH_ATTN-fa2, -fa4) stay two
+  deployments through export and import
 - an older database (no device, engine or run columns) is brought up to date, keeps its rows,
   and its unlabelled rows are neither reused nor exported
 - the files a run kept (run_files: its logs and trace) are exported under runs/<run_uid>/ of each
@@ -24,21 +26,23 @@ from doolyprof.profiler import db as profile_db  # noqa: E402
 from doolyprof import profiles  # noqa: E402
 
 
-def _stack(device, engine="vllm-0.33.0", uid=None):
-    return {"run_uid": uid or f"run-{device}-{engine}", "device": device, "gpu_name": device.upper(), "engine": engine,
-            "backend": "FLASH_ATTN-fa2", "versions": {"vllm": engine.split("-")[-1]}, "argv": ["run-profiler.py"]}
+def _stack(device, engine="vllm-0.33.0", uid=None, backend="FLASH_ATTN-fa2"):
+    return {"run_uid": uid or f"run-{device}-{engine}-{backend}", "device": device, "gpu_name": device.upper(),
+            "engine": engine, "backend": backend, "versions": {"vllm": engine.split("-")[-1]},
+            "argv": ["run-profiler.py"]}
 
 
-def _fill(path, device, engine="vllm-0.33.0", model="org/model-a", sigs=("s1", "s2"), latency=1.0, tp=2):
+def _fill(path, device, engine="vllm-0.33.0", model="org/model-a", sigs=("s1", "s2"), latency=1.0, tp=2,
+          backend_version="FLASH_ATTN-fa2"):
     """A database with one deployment of ``model`` measured on ``device`` (the rows the profiler writes)."""
     con = sqlite3.connect(path)
     profile_db.init_schema(con)
-    stack = _stack(device, engine)
+    stack = _stack(device, engine, backend=backend_version)
     run_id = profile_db.record_run(con, stack, started_at="2026-11-20 10:00:00")
     model_id = con.execute("""INSERT INTO profiled_models (model_name, model_family, backend, tp_degree, dtype,
                                   kv_cache_dtype, ep_degree, device, engine, backend_version, created_at)
-                              VALUES (?, 'fam', 'FLASH_ATTN', ?, 'bfloat16', 'auto', 1, ?, ?, 'FLASH_ATTN-fa2',
-                                      '2026-11-20 10:00:01')""", (model, tp, device, engine)).lastrowid
+                              VALUES (?, 'fam', 'FLASH_ATTN', ?, 'bfloat16', 'auto', 1, ?, ?, ?,
+                                      '2026-11-20 10:00:01')""", (model, tp, device, engine, backend_version)).lastrowid
     for i, sig in enumerate(sigs):
         op = con.execute("SELECT operation_id FROM signatures WHERE signature_hash = ?", (sig,)).fetchone()
         op = op[0] if op else con.execute("INSERT INTO signatures (signature_hash, operation_name, signature_json) "
@@ -61,7 +65,7 @@ def _fill(path, device, engine="vllm-0.33.0", model="org/model-a", sigs=("s1", "
                    VALUES (?, ?, 'NUM_TOKS', 4096)""", (model_id, co))
     for size in (1024, 2048):   # dim_param -1 for all_gather, NULL for all_reduce (as the profiler stores them)
         for op, dim in (("all_gather", -1), ("all_reduce", None)):
-            con.execute("""INSERT INTO coll_op_results (operation, topology, backend, tp_size, size_bytes, dtype,
+            con.execute("""INSERT OR IGNORE INTO coll_op_results (operation, topology, backend, tp_size, size_bytes, dtype,
                                dim_param, num_dims, latency_ms, engine, run_id)
                            VALUES (?, ?, 'NCCL', 2, ?, 'bfloat16', ?, 2, ?, ?, ?)""",
                         (op, device + "-pcie", size, dim, size / 1e5, engine, run_id))
@@ -92,6 +96,28 @@ def test_export_import_round_trip():
         profiles.import_tree(f"{d}/t1", f"{d}/b.db")
         profiles.export_db(f"{d}/b.db", f"{d}/t2")
         _same_tree(f"{d}/t1", f"{d}/t2")
+
+
+def test_flash_attn_versions_stay_separate_deployments():
+    with tempfile.TemporaryDirectory() as d:
+        _fill(f"{d}/a.db", "gpu-x", sigs=("s1", "s2"))
+        _fill(f"{d}/a.db", "gpu-x", sigs=("s3",), backend_version="FLASH_ATTN-fa4")
+        done = profiles.export_db(f"{d}/a.db", f"{d}/t1")
+        assert done["deployments"] == 2, done
+        base = f"{d}/t1/compute/gpu-x/vllm-0.33.0/{{}}/org/model-a/tp2-bfloat16-kvauto"
+        for version, ops in (("FLASH_ATTN-fa2", ["Attention-s1.csv", "aten-linear-s2.csv"]),
+                             ("FLASH_ATTN-fa4", ["Attention-s3.csv"])):
+            files = sorted(f for f in os.listdir(base.format(version)) if f.endswith(".csv"))
+            assert files == ops + ["collectives.csv", "model.csv"], (version, files)
+        done = profiles.import_tree(f"{d}/t1", f"{d}/b.db")
+        assert done["deployments_added"] == 2, done
+        con = sqlite3.connect(f"{d}/b.db")
+        got = con.execute("""SELECT pm.backend_version, COUNT(*) FROM profiled_models pm JOIN model_operations
+                             USING (model_id) GROUP BY 1 ORDER BY 1""").fetchall()
+        con.close()
+        assert got == [("FLASH_ATTN-fa2", 2), ("FLASH_ATTN-fa4", 1)], got
+        profiles.export_db(f"{d}/b.db", f"{d}/t2")
+        _same_tree(f"{d}/t1/compute", f"{d}/t2/compute")  # (the fixture's two runs share collective rows)
 
 
 def test_verify_accepts_an_export_and_rejects_changes():

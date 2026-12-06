@@ -179,8 +179,10 @@ docker/dooly-docker.sh run --model MODEL --out /out/NAME-fa3 --flash-attn-versio
 docker/example.sh dense -- --flash-attn-version 3                  # the example that uses FLASH_ATTN
 ```
 
-Each version is a backend of its own in the results (`FLASH_ATTN-fa2`, `FLASH_ATTN-fa3`, ...), so
-runs with different versions never mix, and in an exported tree each has its own folder. To run the
+Each version is a backend of its own in the results (`FLASH_ATTN-fa2`, `FLASH_ATTN-fa3`, ...), and
+part of the attention operation's signature, so one database can hold several versions: attention
+measured with one is never reused for another, while operations that do not depend on attention
+are shared. In an exported tree each version has its own folder. To run the
 other examples on FlashAttention too, add `--attention-backend FLASH_ATTN` after the `--`.
 
 ---

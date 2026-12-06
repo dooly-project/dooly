@@ -112,17 +112,20 @@ told otherwise. So on every GPU, test every version it runs:
    name.
 2. Run each model you test or contribute with `--attention-backend FLASH_ATTN` once per listed
    version: `--flash-attn-version N`, a new `--out` per version (e.g. `/out/NAME-fa3`); one shared
-   `--db` is fine. Never set the version in only one of `--tracer-args`/`--profiler-args`: the trace
-   and the measurements must use the same one.
+   `--db` is fine, because the version is part of the attention operation's signature (traces made
+   before that change give every version one signature: trace again rather than reuse them). Never
+   set the version in only one of `--tracer-args`/`--profiler-args`: the trace and the measurements
+   must use the same one.
 3. Each run must meet the [success criteria](#success-criteria). vLLM refuses a version the GPU cannot
    run (the trace fails), and switches versions by itself for some models (ALiBi needs 2; on Hopper,
    head sizes above 256 move 3 to 4); `run` then stops before profiling with `not profiled: vLLM used
    FlashAttention X, not the N asked for`. Check it anyway:
    `grep "Using FlashAttention version" dooly-out/NAME-faN/trace.log dooly-out/NAME-faN/profile.log`
    must show N in both. A run that shows another number is not to be used or contributed; report it.
-4. Each version is its own backend in the results (`FLASH_ATTN-fa2`, `FLASH_ATTN-fa3`, ...): they never
-   mix, reuse works within one version, and `export` writes one folder per version. Report the
-   versions you ran, and the ones that failed with the error from `trace.log`.
+4. Each version is its own backend in the results (`FLASH_ATTN-fa2`, `FLASH_ATTN-fa3`, ...): attention
+   measurements of one version are never reused for another, operations that do not depend on the
+   attention backend are, and `export` writes one folder per version. Report the versions you ran,
+   and the ones that failed with the error from `trace.log`.
 
 A version that fails where the others work is a bug to handle as in
 [Tested GPUs](#tested-gpus-and-what-to-do-on-others) (FlashAttention 3 and 4 failed in the tracer until

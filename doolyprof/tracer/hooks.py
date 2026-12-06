@@ -788,6 +788,22 @@ def _mamba_dtype_fields() -> tuple:
         return ()
 
 
+# Settings the run pinned for the attention implementation that vLLM keeps outside the
+# implementation's constructor contract: run-tracer.py pins the FlashAttention version this way
+# (vLLM stores it on the implementation after construction, and every FlashAttention version is
+# the same implementation class). They join the state of every attention implementation of the
+# run, so runs that pinned different values never share a signature, and their measurements are
+# never reused for each other.
+_PINNED_IMPL_SETTINGS = {}
+
+
+def pin_impl_settings(**settings):
+    """Set the run's pinned implementation settings (None values are left out); no arguments
+    clears them."""
+    _PINNED_IMPL_SETTINGS.clear()
+    _PINNED_IMPL_SETTINGS.update({k: v for k, v in settings.items() if v is not None})
+
+
 def _engine_config_state(module, attrs, excluded, is_primitive, canonicalize):
     """Engine-defined configuration of ``module`` in hashable form.
 
@@ -840,6 +856,9 @@ def _engine_config_state(module, attrs, excluded, is_primitive, canonicalize):
             cv = canonical_value(getattr(impl, name))
             if cv is not None:
                 out.append(("impl." + name, cv))
+        # What the run pinned beyond the constructor contract (pin_impl_settings).
+        for name, value in sorted(_PINNED_IMPL_SETTINGS.items()):
+            out.append(("impl.pinned." + name, canonical_value(value)))
 
     # 3. Cache dtypes read from an attached vLLM CacheConfig (Mamba mixers
     #    read ``mamba_cache_dtype`` / ``mamba_ssm_cache_dtype`` from it).

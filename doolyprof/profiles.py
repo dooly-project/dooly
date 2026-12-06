@@ -310,17 +310,17 @@ def _import_deployment(con, folder, done):
     run_ids = _runs(con, d.get("runs", []))
     _import_run_files(con, folder, done)
     key = (d["model"], d["model_family"], d["backend"], d["tp_degree"], d["dtype"], d["kv_cache_dtype"],
-           d["ep_degree"], d["device"], d["engine"])
+           d["ep_degree"], d["device"], d["engine"], d.get("backend_version"))
     row = con.execute("""SELECT model_id FROM profiled_models WHERE model_name = ? AND model_family = ? AND backend = ?
                          AND tp_degree = ? AND dtype = ? AND kv_cache_dtype = ? AND ep_degree = ?
-                         AND device IS ? AND engine IS ?""", key).fetchone()
+                         AND device IS ? AND engine IS ? AND backend_version IS ?""", key).fetchone()
     if row:
         model_id = row[0]
     else:
         model_id = con.execute("""INSERT INTO profiled_models (model_name, model_family, backend, tp_degree, dtype,
                                       kv_cache_dtype, ep_degree, device, engine, backend_version, created_at)
                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                               key + (d.get("backend_version"), d.get("created_at"))).lastrowid
+                               key + (d.get("created_at"),)).lastrowid
         done["deployments_added"] += 1
     for op in _read_csv(os.path.join(folder, "model.csv")):
         operation_id = _operation_id(con, op["signature_hash"], op["operation_name"], op["signature_json"])

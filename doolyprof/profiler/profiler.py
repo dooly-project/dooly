@@ -1471,9 +1471,10 @@ class Profiler:
                 cursor = conn.execute(
                     """SELECT model_id FROM profiled_models
                        WHERE model_name = ? AND model_family = ? AND backend = ? AND tp_degree = ? AND dtype = ?
-                       AND kv_cache_dtype = ? AND ep_degree = ? AND device IS ? AND engine IS ?""",
+                       AND kv_cache_dtype = ? AND ep_degree = ? AND device IS ? AND engine IS ?
+                       AND backend_version IS ?""",
                     (model.name, model.model_family, self.attention_backend, self.tp_config, dtype_str, self.kv_cache_dtype,
-                     self.ep_config, self.device, self.engine)
+                     self.ep_config, self.device, self.engine, self.stack["backend"])
                 )
                 existing = cursor.fetchone()
 

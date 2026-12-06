@@ -378,6 +378,10 @@ if __name__ == "__main__":
         )
         if args.attention_backend == "FLASH_ATTN":
             llm_kwargs["attention_config"] = {"flash_attn_version": args.flash_attn_version}
+            # The pinned version joins the attention signature (hooks.pin_impl_settings):
+            # otherwise every FlashAttention version shares one signature.
+            from doolyprof.tracer.hooks import pin_impl_settings
+            pin_impl_settings(flash_attn_version=args.flash_attn_version)
         if args.quantization:
             llm_kwargs["quantization"] = args.quantization
         from doolyprof.profiler.utils.fake_tp import get_fake_ep
