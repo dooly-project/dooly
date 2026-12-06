@@ -133,7 +133,7 @@ it handed plain numbers to CuTe kernels and took FlashAttention 3's undefined ou
 [DoolyDB](https://huggingface.co/datasets/dooly-project/DoolyDB) is the shared result tree on
 Hugging Face. You do the whole contribution, upload included, and you check it yourself:
 `dooly verify` only proves the folder is what `dooly export` writes, not that it holds what you
-meant to add. The walkthrough for people is docs/how-to-contribute.md.
+meant to add. The walkthrough for people is [docs/how-to-contribute.md](../docs/how-to-contribute.md).
 
 ```bash
 export HF_TOKEN_FILE=/path/to/token.txt                     # from the user
@@ -299,7 +299,7 @@ the profiler records it keeps its logs only in `dooly-out/NAME/`.
 | `LocalEntryNotFoundError` / `outgoing traffic has been disabled` (`trace.log`) | Model missing from `$HF_CACHE`, or `HF_CACHE` points elsewhere than at download time | Download again with the same `HF_CACHE` |
 | `a Hugging Face token is required` / `HF_TOKEN_FILE=... is not a readable, non-empty file` (script, exit 2) | No token given, or a wrong path | Ask the user for the path of their token file |
 | `401` / `gated repo` (download), `download failed (...)` (example.sh), `the Hugging Face token was not accepted` (upload) | Token invalid or expired, or a gated model whose license the account has not accepted | Tell the user; do not look for another token |
-| `not uploaded: dooly verify found problems` (upload) | The folder is not what `dooly export` writes | docs/how-to-contribute.md, *If verify fails* |
+| `not uploaded: dooly verify found problems` (upload) | The folder is not what `dooly export` writes | [docs/how-to-contribute.md, If verify fails](../docs/how-to-contribute.md#if-verify-fails) |
 | `waiting for N free GPU(s)` / `waiting for GPU(s) ...` (script, repeats every 60 s) | GPUs in use (4 GB or more used, kernels running, or another user's process) or locked by another run (`/tmp/dooly_gpu<i>.lock`) | Wait, or tell the user. **Never** kill other processes or remove lock dirs you did not create. |
 | `waiting for N free GPUs linked by ...` | Only worse-connected GPUs are free | Wait, or `DOOLY_ANY_LINK=1` if the user accepts measurements on those links |
 | `trace failed (exit N)` (script) + vLLM error about the attention backend or head size (`trace.log`) | vLLM does not support that backend on this GPU/model | Retry with another `--attention-backend`; report which ones vLLM rejected |

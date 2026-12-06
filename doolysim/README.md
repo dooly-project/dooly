@@ -5,26 +5,41 @@ performance (latency, throughput, per-request TTFT and TPOT) by running vLLM's o
 the CPU, so its batching decisions are vLLM's, and predicting each step's latency with
 regression models trained on a DoolyProf database, without running the model on a GPU.
 
-DoolySim is one part of [Dooly](../README.md); it reads a database made by
-[DoolyProf](../doolyprof/README.md). Install both with the repository's `requirements.txt` (see
-[Installation](../README.md#installation)), and run the commands below from the repository root.
+DoolySim is part of [Dooly](../README.md). Run the commands below from the repository root.
 
-## Configuration
+- [Before you start](#before-you-start)
+- [Quick start](#quick-start): train, make a workload, simulate
+- [Layout](#layout)
 
-DoolySim reads two paths repeatedly; set them once as environment variables, or pass
-`--db-path` and `--cache-dir` to each command (which override the variables):
+## Before you start
 
-```bash
-export DOOLYSIM_DB_PATH=/path/to/dooly_data.db        # DoolyProf database
-export DOOLYSIM_CACHE_DIR=/path/to/prediction_cache/  # trained models and predictions
-```
+1. **Install Dooly** ([Installation](../README.md#installation)). DoolySim runs on the CPU and
+   uses no GPU, but it imports vLLM, whose CUDA build needs the NVIDIA driver.
+2. **Have a DoolyProf database of your deployment** (the model, attention backend, tensor
+   parallelism and data types you will simulate), profiled at the scale you will simulate:
+   DoolySim's regression models do not extrapolate beyond the batch sizes and sequence lengths
+   in the database. For example:
 
-DoolySim's regression models do not extrapolate beyond the batch sizes and sequence lengths in
-the database, so profile at the scale you will simulate (for example `--max-batch-size 32
---max-seq-len 8192`).
+   ```bash
+   python -m doolyprof.cli run --model meta-llama/Llama-3.1-8B --out runs/llama-3.1-8b \
+       --attention-backend FLASHINFER --max-batch-size 32 --max-seq-len 8192
+   ```
 
-A database can hold results of several GPUs and engine versions (see
-[DoolyProf](../doolyprof/README.md#sharing-results-export-and-import)). The estimator and the
+   For TP > 1, profile with `--tp N --profile-comm` so the database also has the collectives
+   ([DoolyProf](../doolyprof/README.md#run-it)). A tree exported by DoolyProf, e.g. from
+   [DoolyDB](https://huggingface.co/datasets/dooly-project/DoolyDB), becomes a database with
+   `python -m doolyprof.cli import TREE --db FILE`.
+3. **Point DoolySim at it.** DoolySim reads two paths repeatedly; set them once as environment
+   variables, or pass `--db-path` and `--cache-dir` to each command (which override the
+   variables):
+
+   ```bash
+   export DOOLYSIM_DB_PATH=runs/llama-3.1-8b/profile.db   # DoolyProf database
+   export DOOLYSIM_CACHE_DIR=./cache                      # trained models and predictions
+   ```
+
+A database can hold results of several GPUs and engine versions
+([DoolyProf](../doolyprof/README.md#sharing-results-export-and-import)). The estimator and the
 simulator use the GPU and engine given with `--device` and `--engine`, by default the only ones
 the database has for the deployment; collectives use the topology given with `--topology`, by
 default the one the deployment's collectives were recorded under.

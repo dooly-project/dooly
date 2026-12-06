@@ -11,6 +11,9 @@ DoolyDB is a folder of CSV and JSON files, in the layout `dooly export` writes
 database that DoolyProf and DoolySim work with is built from it on your machine with
 `dooly import`, and turned back into files with `dooly export`.
 
+`dooly` is short for `python -m doolyprof.cli` (with Docker, `docker/dooly-docker.sh`); the
+commands below spell it out. The steps are the same with Docker: [With Docker](#with-docker).
+
 ## Before you start (once)
 
 1. **Install Dooly**:
