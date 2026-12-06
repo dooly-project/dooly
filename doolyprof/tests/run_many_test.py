@@ -221,6 +221,17 @@ entry, resolved = plan["models"][model], pickle.load(open(plan["resolved"], "rb"
 if arg("--results-out"):
     if "fail-measure" in model:
         sys.exit(1)
+    if "wait-for-db" in model:  # finishes only once another run's results are in the database
+        import time
+        for _ in range(300):
+            try:
+                if sqlite3.connect(arg("--db-path")).execute("SELECT COUNT(*) FROM profile_runs").fetchone()[0]:
+                    break
+            except sqlite3.Error:
+                pass
+            time.sleep(0.1)
+        else:
+            sys.exit(2)
     results = []
     for pos, sig, sig_json, allowed in entry["profile"]:
         op, callable_obj = resolved[pos]
@@ -235,6 +246,8 @@ if arg("--results-out"):
     pickle.dump({"results": results, "stack": stack}, open(arg("--results-out"), "wb"))
     sys.exit(0)
 if arg("--write-results"):
+    if "--profile-comm" in argv:
+        open(log, "a").write(f"comm {model}\n")
     from doolyprof.profiler import db as profile_db
     from doolyprof.profiler.profiler import Profiler
     saved = pickle.load(open(arg("--write-results"), "rb"))
@@ -292,6 +305,42 @@ def test_run_many_end_to_end_with_stand_in_stages():
             # w and y@9 were the failed run's: not measured; y@1, y@5 were in the database already
             assert not os.path.exists(log)
             assert cli._last_run(os.path.join(d, "profile.db")) == 7
+        finally:
+            cli.TRACER, cli.PROFILER = saved[0], saved[1]
+            if saved[2] is None:
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            else:
+                os.environ["CUDA_VISIBLE_DEVICES"] = saved[2]
+
+
+def test_each_run_is_written_as_soon_as_it_is_measured():
+    import json
+    from doolyprof import cli
+    ops = {"org/early": [["x", [1, 2, 3]]], "org/wait-for-db": [["y", [1]]]}
+    saved = (cli.TRACER, cli.PROFILER, os.environ.get("CUDA_VISIBLE_DEVICES"))
+    with _fake_signatures(), tempfile.TemporaryDirectory() as d:
+        stages = os.path.join(d, "stages.py")
+        with open(stages, "w") as f:
+            f.write(FAKE_STAGES)
+        log = os.path.join(d, "measured.txt")
+        os.environ.update(DOOLY_TEST_ROOT=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."),
+                          DOOLY_TEST_OPS=json.dumps(ops), DOOLY_TEST_LOG=log, CUDA_VISIBLE_DEVICES="0,1")
+        cli.TRACER = cli.PROFILER = stages
+        try:
+            models = os.path.join(d, "models.txt")
+            with open(models, "w") as f:
+                f.write("org/early --profile-comm\norg/wait-for-db\n")
+            # wait-for-db measures only once early's results are in the database: with every run
+            # written at the end it would give up and fail
+            assert cli.main(["run-many", "--models-file", models, "--out", d]) == 0
+            db = os.path.join(d, "profile.db")
+            assert cli._last_run(db) == 2  # the collectives are recorded with early's own run
+            lines = open(log).read().split("\n")
+            assert "comm org/early" in lines and not any(l.startswith("comm org/wait") for l in lines), lines
+            assert os.path.exists(os.path.join(d, "early-tp1-flashattn", "comm.log"))
+            import sqlite3
+            names = sorted(r[0] for r in sqlite3.connect(db).execute("SELECT name FROM run_files"))
+            assert names.count("comm.log.gz") == 1 and names.count("write.log.gz") == 2, names
         finally:
             cli.TRACER, cli.PROFILER = saved[0], saved[1]
             if saved[2] is None:

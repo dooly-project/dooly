@@ -1826,30 +1826,23 @@ class Profiler:
                 local_pairs = workload_params.get('local_pairs', None)
                 is_context = is_prefill is not None and kv_cache_size is not None and prefill_chunk_size is not None
 
-                # Check if this exact configuration already exists
+                # Check if this exact configuration already exists. ``IS`` is SQLite's null-safe
+                # equality: unlike "(col = ? OR (col IS NULL AND ? IS NULL))", which matches the same
+                # rows, it lets the lookup use every column of idx_results_lookup_v3 instead of only
+                # signature_hash. With the OR form each lookup scanned all rows of the signature, so
+                # writing a long-context attention sweep (~200k shapes) took tens of minutes.
                 tp_workers = result.get('num_tensor_parallel_workers', self.tp_config)
                 existing = conn.execute(
                     """SELECT id FROM results
                        WHERE signature_hash = ?
-                       AND (num_tokens = ? OR (num_tokens IS NULL AND ? IS NULL))
-                       AND (num_requests = ? OR (num_requests IS NULL AND ? IS NULL))
-                       AND (is_context = ? OR (is_context IS NULL AND ? IS NULL))
-                       AND (is_prefill = ? OR (is_prefill IS NULL AND ? IS NULL))
-                       AND (kv_cache_size = ? OR (kv_cache_size IS NULL AND ? IS NULL))
-                       AND (prefill_chunk_size = ? OR (prefill_chunk_size IS NULL AND ? IS NULL))
-                       AND (activated_experts = ? OR (activated_experts IS NULL AND ? IS NULL))
-                       AND (local_pairs = ? OR (local_pairs IS NULL AND ? IS NULL))
+                       AND num_tokens IS ? AND num_requests IS ?
+                       AND is_context IS ? AND is_prefill IS ?
+                       AND kv_cache_size IS ? AND prefill_chunk_size IS ?
+                       AND activated_experts IS ? AND local_pairs IS ?
                        AND num_tensor_parallel_workers = ?
                        AND device IS ? AND engine IS ?""",
-                    (sig_hash,
-                     num_tokens, num_tokens,
-                     num_requests, num_requests,
-                     is_context, is_context,
-                     is_prefill, is_prefill,
-                     kv_cache_size, kv_cache_size,
-                     prefill_chunk_size, prefill_chunk_size,
-                     activated_experts, activated_experts,
-                     local_pairs, local_pairs,
+                    (sig_hash, num_tokens, num_requests, is_context, is_prefill, kv_cache_size,
+                     prefill_chunk_size, activated_experts, local_pairs,
                      tp_workers, self.device, self.engine)
                 ).fetchone()
 

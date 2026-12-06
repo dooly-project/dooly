@@ -180,12 +180,12 @@ def _run_rows(db, after):
         return None, []
 
 
-def _keep_run_files(db, after, files):
+def _keep_run_files(db, after, files, uids=None):
     """Keep ``files`` ({name: path}: this run's logs and trace) with each run after run_id ``after``
-    in DB (run_files, as ``<name>.gz``), with the home directory, user and host written generically
-    (profile_db.portable_text), so that ``dooly export`` ships them with the run's measurements. The
-    run_uids they were kept with; [] when DB recorded no run (the profiler stopped before it could)
-    or cannot be written."""
+    (or with the runs ``uids`` names) in DB (run_files, as ``<name>.gz``), with the home directory,
+    user and host written generically (profile_db.portable_text), so that ``dooly export`` ships
+    them with the run's measurements. The run_uids they were kept with; [] when DB recorded no run
+    (the profiler stopped before it could) or cannot be written."""
     import sqlite3
     from doolyprof.profiler import db as profile_db
     blobs = {}
@@ -197,8 +197,9 @@ def _keep_run_files(db, after, files):
         con = sqlite3.connect(db)
         try:
             profile_db.init_schema(con)
-            uids = [r[0] for r in con.execute("SELECT run_uid FROM profile_runs WHERE run_id > ? ORDER BY run_id",
-                                              (after,))]
+            if uids is None:
+                uids = [r[0] for r in con.execute("SELECT run_uid FROM profile_runs WHERE run_id > ? ORDER BY run_id",
+                                                  (after,))]
             for uid in uids:
                 for name, data in sorted(blobs.items()):
                     profile_db.add_run_file(con, uid, name, data)

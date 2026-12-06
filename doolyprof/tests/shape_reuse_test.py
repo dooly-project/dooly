@@ -65,6 +65,23 @@ def test_writer_and_planner_agree_on_shape_keys():
     assert shapes.existing_shapes(os.path.join(d, "missing.db"), "gpu-x", "vllm-x") == {}
 
 
+def test_rewriting_shapes_updates_them_in_place_and_fast():
+    # the writer finds an existing row through every column of idx_results_lookup_v3 (null-safe
+    # IS), also for shapes whose context columns are NULL; the earlier "(col = ? OR both NULL)"
+    # form matched the same rows but scanned the signature's every row per lookup
+    import time
+    configs = [{"num_tokens": n, "num_requests": 1} for n in range(1, 30001)] + [PREFILL, DECODE]
+    with tempfile.TemporaryDirectory() as d:
+        db = os.path.join(d, "p.db")
+        _write(db, {"sig": configs})
+        t = time.perf_counter()
+        _write(db, {"sig": configs})
+        elapsed = time.perf_counter() - t
+        n = sqlite3.connect(db).execute("SELECT COUNT(*) FROM results").fetchone()[0]
+    assert n == len(configs), n  # updated, not added again
+    assert elapsed < 15, f"rewriting {len(configs)} rows of one signature took {elapsed:.1f}s"
+
+
 def test_assign_shapes_rule():
     a, b = frozenset({1, 2, 3}), frozenset({2, 3, 4, 5})
     # missing {1, 2, 4, 5}: B needs most of them (2, 4, 5), A takes what is left (1)

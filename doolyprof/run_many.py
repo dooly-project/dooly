@@ -23,16 +23,18 @@ It runs in four stages:
    this GPU and engine; each one is measured by a single run: the run needing the most of them
    measures all it needs, the run needing the most of the rest takes those, and so on
    (profiler/shapes.py assign_shapes). Printed as a table; --plan-only stops here.
-3. Measure. Runs are handed to the GPUs biggest share first (the most shapes to measure); each
-   measures only what the plan gave it and writes its results to a file (--plan-in --results-out).
-4. Write. One run at a time, in FILE's order, its results and its operations go into the database
-   as one run, with its logs and trace (then, with --profile-comm, its collectives, on the first
-   GPUs).
+3. Measure and write. Runs are handed to the GPUs biggest share first (the most shapes to
+   measure); each measures only what the plan gave it (--plan-in --results-out), and as soon as it
+   is done, its results and operations go into the database as one run, with its logs and trace
+   (--plan-in --write-results), one run at a time.
+4. Collectives. With --profile-comm, once every run is measured, each such run's collectives are
+   measured on the first GPUs (recorded with its run).
 
-Only the coordinator (stages 2 and 4) touches the database, so the runs never race on it, and the
-database ends up as if the runs had been profiled one after another with ``dooly run --db``. A run
-that fails leaves the shapes it was given unmeasured; run the same command again to measure them
-(what was written is reused).
+Only the coordinator (stages 2, 3's writes and 4) touches the database, one write at a time, so
+the runs never race on it, and the database ends up as if the runs had been profiled one after
+another with ``dooly run --db``. What a run measured is in the database as soon as it is done: a
+run that fails, or a job stopped midway (a preempted cloud VM), leaves only the shapes not yet
+written unmeasured; run the same command again to measure them (what was written is reused).
 """
 import argparse
 import os
@@ -189,6 +191,7 @@ class _Run:
         self.status = "pending"
         self.plan_seconds = 0.0
         self.rows = None
+        self.run_uid = None
         tracer_extra, profiler_extra = cli._stage_args(r)
         self.tracer_extra, self.profiler_extra = tracer_extra, profiler_extra
 
@@ -202,14 +205,17 @@ class _Run:
     def cap(self):
         return ["--gpu-memory-cap", str(self.gpu_memory_cap)] if self.gpu_memory_cap is not None else []
 
-    def profiler_cmd(self, gpu, stage):
+    def profiler_cmd(self, gpu, stage, comm=None):
+        """run-profiler.py's arguments for one stage; ``comm`` False leaves --profile-comm out (the
+        default: as the run asks)."""
+        comm = self.profile_comm if comm is None else comm
         return (["--models", self.model, "--traces", self.trace] + self.par()
                 + ["--profile-output", self.path("profile"), "--dtype", self.dtype,
                    "--attention-backend", self.attention_backend, "--max-batch-size", str(self.max_batch_size),
                    "--max-seq-len", str(self.max_seq_len), "--gpu", gpu, "--db-path", self.db] + self.cap()
                 + (["--max-num-batched-tokens", str(self.max_num_batched_tokens)]
                    if self.max_num_batched_tokens is not None else [])
-                + (["--profile-comm"] if self.profile_comm else []) + self.profiler_extra + stage)
+                + (["--profile-comm"] if comm else []) + self.profiler_extra + stage)
 
     def fail(self, why):
         self.status = f"failed: {why}"
@@ -257,6 +263,65 @@ def _measure(r, gpu):
         return r.fail(f"measuring failed (exit {rc}); see {r.path('profile.log')}")
     print(f"[dooly] {r.name}: measured in {time.time() - t0:.0f}s on GPU {gpu}", flush=True)
     return True
+
+
+_WRITE_LOCK = threading.Lock()  # one write into the database at a time
+
+
+def _write(r, gpu, db):
+    """Stage 3's write: run ``r``'s results (results.pkl) and operations into the database as one
+    run, with its logs and trace, on ``gpu`` (the one it measured on, free now). False when it
+    failed. Collectives are left to stage 4, when no run is measuring."""
+    with _WRITE_LOCK:
+        before = cli._last_run(db)
+        rc = cli._script(cli.PROFILER, r.profiler_cmd(gpu, ["--plan-in", r.path("plan-in.pkl"),
+                                                            "--write-results", r.path("results.pkl")], comm=False),
+                         log=r.path("write.log"))
+        r.rows, _ = cli._run_rows(db, before)
+        kept = cli._keep_run_files(db, before, {"trace.log": r.path("trace.log"), "plan.log": r.path("plan.log"),
+                                                "profile.log": r.path("profile.log"),
+                                                "write.log": r.path("write.log"), "trace.json": r.trace})
+    if rc != 0:
+        return r.fail(f"writing failed (exit {rc}); see {r.path('write.log')}")
+    r.run_uid = kept[0] if kept else None
+    with open(r.path("plan.log"), errors="replace") as f:
+        unresolved = f.read().count("no working parent")
+    r.status = "ok" if not unresolved else f"{unresolved} ops without a working parent (see {r.path('plan.log')})"
+    print(f"[dooly] {r.name}: wrote {r.rows} result rows as run {r.run_uid or '?'}", flush=True)
+    return True
+
+
+def _collectives(r, gpus, db):
+    """Stage 4 for one run: its collectives on real groups of the first GPUs, recorded with its
+    run (run-profiler.py --write-results of no results, with the run's own record)."""
+    saved = _load(r.path("results.pkl"))
+    _dump(r.path("comm.pkl"), {"results": [], "stack": saved.get("stack")})
+    rc = cli._script(cli.PROFILER, r.profiler_cmd(",".join(gpus), ["--plan-in", r.path("plan-in.pkl"),
+                                                                    "--write-results", r.path("comm.pkl")],
+                                                  comm=True), log=r.path("comm.log"))
+    coll = _coll_rows(db, r.run_uid)
+    if r.run_uid:
+        cli._keep_run_files(db, None, {"comm.log": r.path("comm.log")}, uids=[r.run_uid])
+    if rc != 0:
+        return r.fail(f"measuring the collectives failed (exit {rc}); see {r.path('comm.log')}")
+    print(f"[dooly] {r.name}: collectives: " + (", ".join(f"{k} on {topo} x{size}" for topo, size, k in coll)
+                                                or "none"), flush=True)
+    return True
+
+
+def _coll_rows(db, run_uid):
+    """(topology, group size, rows) of the collective measurements recorded with run ``run_uid``."""
+    import sqlite3
+    try:
+        con = sqlite3.connect(db)
+        try:
+            return con.execute("SELECT topology, tp_size, COUNT(*) FROM coll_op_results WHERE run_id = "
+                               "(SELECT run_id FROM profile_runs WHERE run_uid = ?) GROUP BY topology, tp_size "
+                               "ORDER BY tp_size", (run_uid,)).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return []
 
 
 def _on_gpus(gpus, runs, work):
@@ -391,38 +456,29 @@ def _run_many(a, runs, gpus, db):
         print(f"[dooly] --plan-only: stopping before measuring ({time.time() - t_start:.0f}s)", flush=True)
         return 0
 
-    print("[dooly] stage 3: measure", flush=True)
-    busy = [r for r in planned if shares[r.name]["ops"]]
+    print("[dooly] stage 3: measure and write", flush=True)
     for r in planned:
         if not shares[r.name]["ops"]:  # every shape it needs is in the database or measured by another run
             _dump(r.path("results.pkl"), {"results": [], "stack": stacks[r.name]})
             print(f"[dooly] {r.name}: nothing to measure", flush=True)
-    order = lpt_order({r.name: (shares[r.name]["measured"] + shares[r.name]["whole"], r.plan_seconds) for r in busy})
-    by_name = {r.name: r for r in busy}
-    measured = _on_gpus(gpus, [by_name[n] for n in order], _measure)
-    done = set(id(r) for r in measured) | set(id(r) for r in planned if not shares[r.name]["ops"])
 
-    print("[dooly] stage 4: write", flush=True)
-    for r in runs:
-        if id(r) not in done:
-            continue
-        before = cli._last_run(db)
-        rc = cli._script(cli.PROFILER, r.profiler_cmd(",".join(gpus), ["--plan-in", r.path("plan-in.pkl"),
-                                                                        "--write-results", r.path("results.pkl")]),
-                         log=r.path("write.log"))
-        r.rows, coll = cli._run_rows(db, before)
-        kept = cli._keep_run_files(db, before, {"trace.log": r.path("trace.log"), "plan.log": r.path("plan.log"),
-                                                "profile.log": r.path("profile.log"), "write.log": r.path("write.log"),
-                                                "trace.json": r.trace})
-        if rc != 0:
-            r.fail(f"writing failed (exit {rc}); see {r.path('write.log')}")
-            continue
-        with open(r.path("plan.log"), errors="replace") as f:
-            unresolved = f.read().count("no working parent")
-        comm = (", collectives: " + (", ".join(f"{k} on {topo} x{size}" for topo, size, k in coll) or "none")
-                if r.profile_comm else "")
-        r.status = "ok" if not unresolved else f"{unresolved} ops without a working parent (see {r.path('plan.log')})"
-        print(f"[dooly] {r.name}: wrote {r.rows} result rows as run {', '.join(kept) or '?'}{comm}", flush=True)
+    def measure_and_write(r, gpu):
+        # each run goes into the database as soon as it is measured, so a job stopped midway keeps it
+        if shares[r.name]["ops"] and not _measure(r, gpu):
+            return False
+        return _write(r, gpu, db)
+
+    order = lpt_order({r.name: (shares[r.name]["measured"] + shares[r.name]["whole"], r.plan_seconds)
+                       for r in planned})  # the runs with nothing to measure last: they only write
+    by_name = {r.name: r for r in planned}
+    written = _on_gpus(gpus, [by_name[n] for n in order], measure_and_write)
+
+    comm_runs = [r for r in written if r.profile_comm and r.status == "ok"]
+    if comm_runs:
+        print("[dooly] stage 4: collectives", flush=True)
+        for r in runs:
+            if r in comm_runs:
+                _collectives(r, gpus, db)
     return _summary(runs, t_start)
 
 

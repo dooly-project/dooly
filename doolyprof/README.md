@@ -165,7 +165,7 @@ Each line is a model and, optionally, its own options of `run` (`--tp`, `--atten
 `--flash-attn-version`, `--gpu-memory-cap`, `--max-seq-len`, `--max-num-batched-tokens`,
 `--profile-comm`, ...) and `--name`;
 the command line's options are every line's defaults. The four stages (trace and plan, plan,
-measure, write), the plan table and the output folders are described in
+measure and write, collectives), the plan table and the output folders are described in
 [Profiling several models](../docker/README.md#profiling-several-models) of the Docker guide.
 Options of `run-many` beyond those of the lines:
 
@@ -178,9 +178,10 @@ Options of `run-many` beyond those of the lines:
 | `--plan-only` | off | Trace and plan, print the plan, and stop. |
 | `--overwrite` | off | Measure every shape again instead of reusing the database's. |
 
-Only the coordinating process touches the database, so runs never race on it: the database ends
-up as if the models had been profiled one after another with `run --db`. A run that fails leaves
-the shapes it was given unmeasured; the same command again measures them.
+Only the coordinating process touches the database, one write at a time, so runs never race on
+it: the database ends up as if the models had been profiled one after another with `run --db`.
+Each run is written as soon as it is measured, so a run that fails, or a job stopped midway, leaves
+only the shapes not yet written unmeasured; the same command again measures them.
 
 ## Choosing GPUs
 

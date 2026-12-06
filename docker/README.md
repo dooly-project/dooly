@@ -204,14 +204,18 @@ It works in four stages, and says when each starts:
    the one that needs the most of them. A table shows, per model, how many shapes it needs, how
    many the database already has, how many it measures itself and how many other models measure
    for it. `--plan-only` stops here.
-3. **Measure.** The models with the most to measure go first, one per GPU.
-4. **Write.** One model at a time, in the file's order, its results go into the database with its
-   logs and trace, as if the models had been profiled one after another with `run --db`.
+3. **Measure and write.** The models with the most to measure go first, one per GPU. As soon as a
+   model is measured, its results go into the database with its logs and trace (one model at a
+   time), so a job stopped midway, e.g. a preempted cloud VM, keeps every model it finished.
+4. **Collectives.** With `--profile-comm` on a line, once every model is measured, that model's
+   collectives are measured on the first GPUs.
+
+The database ends up as if the models had been profiled one after another with `run --db`.
 
 Everything lands in `dooly-out/v1/`: `profile.db` (or the `--db` file, e.g. one DoolyDB was
 imported into) and a folder per model, named after the model, its parallelism and its backend
 (`Qwen3.5-9B-tp1-flashinfer/`, holding `trace/`, `trace.log`, `plan.log`, `profile.log`,
-`write.log`); `--name NAME` on a line names it yourself. The same model at two settings (e.g.
+`write.log`, and `comm.log` with `--profile-comm`); `--name NAME` on a line names it yourself. The same model at two settings (e.g.
 `--tp 1` and `--tp 4`) is two lines. All models must run on one kind of GPU, since one database run
 covers one GPU type and engine.
 
@@ -220,8 +224,9 @@ Qwen2.5-7B variants, Command R7B and Qwen3-30B-A3B) took 5 minutes, against 10 m
 `run --db` after another, with the same 1281 measured shapes and latencies within the GPUs' noise.
 
 The run ends with a summary, one line per model. If a model fails, the others are still measured
-and written, and the script exits 1. Run the same command again to measure what the failed model
-was given: everything already written is reused.
+and written, and the script exits 1. Run the same command again to measure what the failed model,
+or a job stopped midway, left unmeasured: everything already written is reused. A model's results
+are written when its measuring ends, so one stopped midway is measured again from its start.
 
 ---
 

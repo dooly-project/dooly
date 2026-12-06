@@ -125,9 +125,10 @@ model, and writes everything into one database
    command without it afterwards (it traces again).
 4. Run it in the background (see [Timing](#timing-for-timeouts-and-background-jobs)) and judge it by
    the [success criteria](#success-criteria).
-5. If a run fails, read the logs in its folder (`trace.log`, `plan.log`, `profile.log`, `write.log`),
-   fix the cause as for `run`, and run the same command again: what was written is reused, so only the
-   shapes the failed run was given are measured.
+5. If a run fails, read the logs in its folder (`trace.log`, `plan.log`, `profile.log`, `write.log`,
+   `comm.log`), fix the cause as for `run`, and run the same command again: what was written is reused,
+   so only the shapes the failed run was given are measured. The same holds after the job was stopped
+   (a preempted VM): every run that finished measuring is already in the database.
 
 All models of one `run-many` must run on one kind of GPU (one device label), since the database run
 is per GPU type and engine; use `--gpus N` or `--devices LIST` to keep it on matching GPUs.
@@ -310,9 +311,10 @@ EOF
 `run-many --out /out/NAME` writes `dooly-out/NAME/profile.db` (or the `--db` file) and a folder per
 run, `dooly-out/NAME/RUN/` (RUN: the model's base name, parallelism and backend, e.g.
 `Qwen3-8B-tp1-flashattn-fa3`, or the line's `--name`) holding `trace/`, `trace.log`, `plan.log`
-(resolving and planning), `profile.log` (measuring), `write.log` (writing, and collectives with
-`--profile-comm`) and the stages' files (`plan.pkl`, `plan-in.pkl`, `results.pkl`); the database keeps
-the four logs and the trace with each run.
+(resolving and planning), `profile.log` (measuring), `write.log` (writing), `comm.log` (collectives,
+with `--profile-comm`) and the stages' files (`plan.pkl`, `plan-in.pkl`, `results.pkl`); the database
+keeps the logs and the trace with each run. Each run is written as soon as it is measured, so after a
+stop the database holds every run that finished: run the same command again for the rest.
 
 `dooly-out/NAME/`: `trace/*.json` (trace), `trace.log`, `profile.log`, and `profile.db`
 (results) with `profile_timings.csv` (profiler bookkeeping, how long each operation took to
