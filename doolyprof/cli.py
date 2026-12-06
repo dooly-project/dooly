@@ -50,7 +50,7 @@ TRACER = os.path.join(ROOT, "run", "run-tracer.py")
 PROFILER = os.path.join(ROOT, "run", "run-profiler.py")
 SUITES = ["tracer_ops", "taint_parse", "signature_fields", "op_args", "triton_scope", "taint_config_cache",
           "moe_routing", "compile_wrapper", "subprocess_result", "dp_ep_emulation", "sp_moe_emulation",
-          "comm_emulation", "profiles", "cli_run", "cpu_pin", "jit_boundary", "shape_reuse", "run_many"]
+          "comm_emulation", "profiles", "cli_run", "cpu_pin", "jit_boundary", "shape_reuse", "run_many", "token_budget"]
 
 
 def _script(path, args, log=None):
@@ -231,6 +231,10 @@ def cmd_run(argv):
                         "(Kimi-K3 on one A100: 0.975)")
     p.add_argument("--max-batch-size", type=int, default=2)
     p.add_argument("--max-seq-len", type=int, default=128)
+    p.add_argument("--max-num-batched-tokens", type=int, default=None,
+                   help="the profiling engine's token budget, used as given; by default --max-seq-len, halved until "
+                        "the engine starts when the GPU cannot run it (then steps of more new tokens are not "
+                        "measured)")
     p.add_argument("--dtype", default="bfloat16")
     p.add_argument("--tracer-args", default="", help="extra run-tracer.py arguments, one string")
     p.add_argument("--profiler-args", default="",
@@ -372,6 +376,8 @@ def _run(a, gpu):
                  "--attention-backend", a.attention_backend, "--max-batch-size", str(a.max_batch_size),
                  "--max-seq-len", str(a.max_seq_len), "--gpu", gpu,
                  "--db-path", db] + cap + (["--profile-comm"] if a.profile_comm else [])
+                 + (["--max-num-batched-tokens", str(a.max_num_batched_tokens)]
+                    if a.max_num_batched_tokens is not None else [])
                  + profiler_extra, log=log)
     text = open(log, errors="replace").read()
     # the rows this run added to the database (a batch shape measured twice in one run is one row)
@@ -379,12 +385,16 @@ def _run(a, gpu):
     if rows is None:
         rows = sum(int(n) for n in re.findall(r"Wrote (\d+) results", text))
     unresolved = text.count("no working parent")
+    budget = re.search(r"engine started with max_num_batched_tokens=(\d+) \(default (\d+)\)", text)
     comm = ""
     if a.profile_comm:
         skipped = re.findall(r"Calls recorded on (\d+)-rank groups are not profiled", text)
         comm = ", collective measurements: " + (", ".join(f"{k} on {topo} x{size}" for topo, size, k in coll)
                                                  or "none")
         comm += f" (skipped {'/'.join(skipped)}-rank groups)" if skipped else ""
+    if budget:
+        comm += (f", token budget {budget.group(1)} of {budget.group(2)} (the GPU could not run more; steps of "
+                 f"more new tokens not measured)")
     print(f"[dooly] profile exit {rc} in {time.time() - t0:.0f}s: "
           f"{rows} result rows, {unresolved} ops without a working parent{comm}", flush=True)
     kept = _keep_run_files(db, before, {"trace.log": os.path.join(out, "trace.log"), "profile.log": log,

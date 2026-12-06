@@ -55,6 +55,7 @@ RUN_OPTIONS = (
     ("--gpu-memory-cap", dict(type=float, default=None)),
     ("--max-batch-size", dict(type=int, default=2)),
     ("--max-seq-len", dict(type=int, default=128)),
+    ("--max-num-batched-tokens", dict(type=int, default=None)),
     ("--dtype", dict(default="bfloat16")),
     ("--tracer-args", dict(default="")),
     ("--profiler-args", dict(default="")),
@@ -159,7 +160,8 @@ def global_plan(plans, db_path, overwrite):
         position = {id(m): i for i, m in enumerate(mods)}
         profile = [(position[id(m)], h, j, getattr(m, "allowed_shapes", None)) for m, _, h, j in pruned[name]]
         every = [(position[id(m)], h, j) for m, _, h, j in all_ops[name]]
-        plan_in[name] = {"resolved": plan["resolved"], "models": {model: {"profile": profile, "all": every}}}
+        plan_in[name] = {"resolved": plan["resolved"], "models": {model: {"profile": profile, "all": every}},
+                         "budgets": plan.get("budgets", {})}
         needed, in_db, sigs = 0, 0, set()
         for m, _, h, _ in all_ops[name]:
             if h in sigs:
@@ -171,7 +173,8 @@ def global_plan(plans, db_path, overwrite):
                 in_db += len(set(planned) & existing.get(h, set()))
         shares[name] = {"ops": len(profile), "signatures": len(sigs), "needed": needed, "in_db": in_db,
                         "measured": sum(len(s) for _, _, _, s in profile if s is not None),
-                        "whole": sum(1 for _, _, _, s in profile if s is None)}
+                        "whole": sum(1 for _, _, _, s in profile if s is None),
+                        "step_token_cap": plan.get("budgets", {}).get(model, (None, None))[1]}
     return plan_in, shares
 
 
@@ -204,6 +207,8 @@ class _Run:
                 + ["--profile-output", self.path("profile"), "--dtype", self.dtype,
                    "--attention-backend", self.attention_backend, "--max-batch-size", str(self.max_batch_size),
                    "--max-seq-len", str(self.max_seq_len), "--gpu", gpu, "--db-path", self.db] + self.cap()
+                + (["--max-num-batched-tokens", str(self.max_num_batched_tokens)]
+                   if self.max_num_batched_tokens is not None else [])
                 + (["--profile-comm"] if self.profile_comm else []) + self.profiler_extra + stage)
 
     def fail(self, why):
@@ -377,6 +382,11 @@ def _run_many(a, runs, gpus, db):
     for r in planned:
         _dump(r.path("plan-in.pkl"), plan_in[r.name])
     _plan_table(planned, shares)
+    for r in planned:
+        if shares[r.name]["step_token_cap"]:
+            print(f"[dooly] {r.name}: its engine started only with max_num_batched_tokens="
+                  f"{shares[r.name]['step_token_cap']}: steps of more new tokens are not measured on this GPU "
+                  f"and TP", flush=True)
     if a.plan_only:
         print(f"[dooly] --plan-only: stopping before measuring ({time.time() - t_start:.0f}s)", flush=True)
         return 0

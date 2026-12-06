@@ -98,7 +98,8 @@ each run's output in `$DOOLY_OUT/example/NAME.log`.
 - Other `run` options: `--dp N`, `--enable-expert-parallel`, `--attention-backend`
   (`FLASH_ATTN` default, `FLASHINFER`, `TRITON_ATTN`, MLA backends for MLA models),
   `--flash-attn-version N` (2 by default; see below), `--max-batch-size` (2), `--max-seq-len` (128),
-  `--dtype` (`bfloat16`), `--gpu-memory-cap F`. `example.sh ... -- OPTIONS` passes options to every
+  `--max-num-batched-tokens N` (the engine's budget of new tokens per step; leave it unset unless the
+  user asks for a chunked-prefill size), `--dtype` (`bfloat16`), `--gpu-memory-cap F`. `example.sh ... -- OPTIONS` passes options to every
   run, e.g. `docker/example.sh dense -- --flash-attn-version 3`.
 - Gated models: the token's account must have accepted the model's license on its page.
 
@@ -353,6 +354,8 @@ the profiler records it keeps its logs only in `dooly-out/NAME/`.
 | `trace failed (exit N)` (script) + vLLM error about the attention backend or head size (`trace.log`) | vLLM does not support that backend on this GPU/model | Retry with another `--attention-backend`; report which ones vLLM rejected |
 | `trace failed` + `Cannot use FA version N is not supported due to ...` (`trace.log`), or `not profiled: vLLM used FlashAttention X, not the N asked for` (script) | vLLM does not run that FlashAttention version on this GPU, or switched it for this model | Do not use that run; run the versions `flash-attn-versions` lists, and report the ones vLLM refused or switched |
 | KV cache cannot hold the trace batch (`trace.log`/`profile.log`) | Not enough memory for the batch | `--gpu-memory-cap 0.95` |
+| `token budget N of M (the GPU could not run more ...)` in the summary; `[BUDGET] ... did not start for lack of memory ... trying N` (`profile.log`) | A long `--max-seq-len`: vLLM's start-up pass of M tokens did not fit, so the engine was started with half, and so on ([README: Long contexts](README.md#long-contexts)) | Nothing: steps above N are not measured on this GPU and TP. Report N. If the `[BUDGET]` lines say the KV cache of one `--max-seq-len` sequence did not fit, `--gpu-memory-cap 0.975` keeps a larger budget (ask the user first); a larger `--tp` also raises it |
+| `the engine did not start for lack of memory with max_num_batched_tokens at any budget down to N` (`profile.log`) | Even the smallest budget does not leave room for one `--max-seq-len` sequence's KV cache | Larger `--tp`, or a smaller `--max-seq-len`; report it |
 | CUDA out of memory | Model rank too big for the GPU | Larger `--tp` (still one GPU), or a larger GPU |
 | `ops without a working parent` > 0 or `profile exit 1` | Profiler could not run some operation | Keep the run folder; report `profile.log` to the user (lines with `no working parent`) |
 | `argument --profiler-args: expected one argument` | Space form | Use `--profiler-args=...` |

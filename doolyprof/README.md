@@ -138,6 +138,7 @@ Options of `run`:
 | `--flash-attn-version N` | 2 | FlashAttention version of `FLASH_ATTN` (2 everywhere; 3 on Hopper such as H100 and H200; 4 on Hopper and B200-class Blackwell). Each version is a backend of its own in the results (`FLASH_ATTN-fa2`, `FLASH_ATTN-fa3`, ...). |
 | `--max-batch-size` | 2 | Largest number of requests to profile. |
 | `--max-seq-len` | 128 | Longest sequence to profile. |
+| `--max-num-batched-tokens N` | `--max-seq-len` | The profiling engine's budget of new tokens per step, used as given. By default it is `--max-seq-len`, halved until the engine starts when vLLM's start-up runs out of memory (long contexts); steps above a reduced budget are not measured, KV-cache sizes still go up to `--max-seq-len` ([Long contexts](../docker/README.md#long-contexts)). |
 | `--dtype` | `bfloat16` | Model data type. |
 | `--gpu-memory-cap F` | | Fraction of GPU memory vLLM may use; raise it if the KV cache cannot hold the trace batch. |
 | `--profile-comm` | off | Also time the collectives on real groups of GPUs. |
@@ -161,7 +162,8 @@ python -m doolyprof.cli run-many --models-file models.txt --out runs/v1 --attent
 ```
 
 Each line is a model and, optionally, its own options of `run` (`--tp`, `--attention-backend`,
-`--flash-attn-version`, `--gpu-memory-cap`, `--max-seq-len`, `--profile-comm`, ...) and `--name`;
+`--flash-attn-version`, `--gpu-memory-cap`, `--max-seq-len`, `--max-num-batched-tokens`,
+`--profile-comm`, ...) and `--name`;
 the command line's options are every line's defaults. The four stages (trace and plan, plan,
 measure, write), the plan table and the output folders are described in
 [Profiling several models](../docker/README.md#profiling-several-models) of the Docker guide.

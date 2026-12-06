@@ -132,8 +132,8 @@ def test_global_plan_gives_each_run_its_share():
     assert [(p, h, len(s)) for p, h, _, s in pb["profile"]] == [(0, "h-z", 1), (1, "h-x", 4)]
     # every operation stays listed (model_operations), duplicates included
     assert [(p, h) for p, h, _ in pa["all"]] == [(0, "h-x"), (1, "h-y"), (2, "h-x")]
-    assert shares["A"] == {"ops": 1, "signatures": 2, "needed": 3, "in_db": 0, "measured": 1, "whole": 0}
-    assert shares["B"] == {"ops": 2, "signatures": 2, "needed": 5, "in_db": 0, "measured": 5, "whole": 0}
+    assert shares["A"] == {"ops": 1, "signatures": 2, "needed": 3, "in_db": 0, "measured": 1, "whole": 0, "step_token_cap": None}
+    assert shares["B"] == {"ops": 2, "signatures": 2, "needed": 5, "in_db": 0, "measured": 5, "whole": 0, "step_token_cap": None}
 
 
 def test_global_plan_reuses_the_database():

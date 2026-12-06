@@ -34,6 +34,7 @@ from doolyprof.profiler.module import ModuleInfo
 from doolyprof.profiler.input_generator import InputGenerator 
 from doolyprof.profiler.resolver import ModuleResolver
 from doolyprof.profiler.utils.generate_batch import AttentionBatchConfig
+from doolyprof.profiler.token_budget import within_budget
 
 
 def wrap_list_args(op_packet, op_name: str, inputs: List) -> List:
@@ -271,6 +272,13 @@ def engine_batch_limits(taint_registry, max_batch_size, max_model_len):
     return tokens, seqs
 
 
+def engine_budget_floor(taint_registry, max_batch_size):
+    """The smallest max_num_batched_tokens a profiling engine is started with when the default
+    (engine_batch_limits) does not fit the GPU (profiler/token_budget.py): the traced engine's
+    own budget and the sweep's batch size, so its buffers still hold the traced batch."""
+    return engine_batch_limits(taint_registry, max_batch_size, 1)[0]
+
+
 def raw_op_workloads(module, *, max_batch_size, limit, test_counts, dtype, workload_mode):
     """(generator, sweep largest first) of an op that runs without the model loaded: what
     Profiler._profile_single_raw_op measures, and what the resolver plans before measuring."""
@@ -392,11 +400,14 @@ def needs_model(module) -> bool:
 
 
 def planned_shapes(module, callable_obj, module_caller, *, max_batch_size, limit, test_counts, dtype,
-                   workload_mode, tp_workers):
+                   workload_mode, tp_workers, token_cap=None):
     """The shape keys (doolyprof.profiler.shapes) a run measures for this op, from the same sweep
     the profiler builds, without the attention batches the layer's KV cache cannot hold (the
-    profiler skips those). None when they cannot be planned: the op is then measured whole."""
+    profiler skips those) and, with ``token_cap``, the steps of more new tokens than the engine's
+    reduced budget (profiler/token_budget.py). None when they cannot be planned: the op is then
+    measured whole."""
     from doolyprof.profiler.shapes import config_key
+    from doolyprof.profiler.token_budget import within_budget
     try:
         if needs_model(module):
             w = module_workloads(module, callable_obj, module_caller, max_batch_size=max_batch_size,
@@ -410,7 +421,7 @@ def planned_shapes(module, callable_obj, module_caller, *, max_batch_size, limit
         else:
             _, configs = raw_op_workloads(module, max_batch_size=max_batch_size, limit=limit,
                                           test_counts=test_counts, dtype=dtype, workload_mode=workload_mode)
-        return frozenset(config_key(c, tp_workers) for c in configs)
+        return frozenset(config_key(c, tp_workers) for c in within_budget(configs, token_cap))
     except Exception as e:  # never stop a run over planning: it measures the op whole
         from doolyprof.profiler.comm_args import describe_exception
         print(f"[PLAN] shapes of {module.operation_name} ({module.module_name}) not planned, "
@@ -1009,9 +1020,11 @@ class Profiler:
         print(f"\n[PROFILER SUBPROCESS] VLLM_FAKE_TP env var: {fake_tp}")
         print(f"[PROFILER SUBPROCESS] World config TP: {self.world_config.get('tp', 1)}")
 
-        # Initialize VLLMLayerProfiler
+        # Initialize VLLMLayerProfiler, with the budget the resolver's engine started with
+        # (profiler/token_budget.py) when it had to be reduced
         max_tokens, max_seqs = engine_batch_limits(
             getattr(model, 'taint_registry', {}), self.max_batch_size, self.max_model_len)
+        max_tokens = getattr(model, 'token_budget', None) or max_tokens
         print(f"[PROFILER SUBPROCESS] Engine limits: max_num_batched_tokens={max_tokens}, max_num_seqs={max_seqs}")
         self.module_caller = VLLMLayerProfiler(
             model_name=model.name,
@@ -1103,9 +1116,11 @@ class Profiler:
                 module, max_batch_size=self.max_batch_size, limit=limit,
                 test_counts=self.attention_config["test_counts"], dtype=self.dtype,
                 workload_mode=self.workload_mode)
-            # shape-aware reuse: only the shapes this run was given (shapes.assign_shapes)
-            workload_configs = allowed_configs(workload_configs, getattr(module, 'allowed_shapes', None),
-                                               self.tp_config)
+            # shape-aware reuse: only the shapes this run was given (shapes.assign_shapes), and no
+            # step larger than a reduced engine budget (token_budget.py)
+            workload_configs = within_budget(
+                allowed_configs(workload_configs, getattr(module, 'allowed_shapes', None), self.tp_config),
+                getattr(model, 'token_cap', None))
 
             results = []
             pbar_workload_configs = tqdm(
@@ -1219,9 +1234,11 @@ class Profiler:
                                  workload_mode=self.workload_mode)
             generator, layer_name, owns_cache_layer, fused_moe = (
                 w.generator, w.layer_name, w.owns_cache_layer, w.fused_moe)
-            # shape-aware reuse: only the shapes this run was given (shapes.assign_shapes)
-            workload_configs = allowed_configs(w.configs, getattr(module, 'allowed_shapes', None),
-                                               self.tp_config)
+            # shape-aware reuse: only the shapes this run was given (shapes.assign_shapes), and no
+            # step larger than a reduced engine budget (token_budget.py)
+            workload_configs = within_budget(
+                allowed_configs(w.configs, getattr(module, 'allowed_shapes', None), self.tp_config),
+                getattr(model, 'token_cap', None))
 
             results = []
             config_idx = 0

@@ -324,7 +324,7 @@ docker/dooly-docker.sh [--gpus N | --devices LIST] COMMAND [options]
 `run` takes the options of `python -m doolyprof.cli run`
 ([Commands and options](../doolyprof/README.md#commands-and-options)): `--tp`, `--dp`,
 `--enable-expert-parallel`, `--attention-backend`, `--flash-attn-version`, `--max-batch-size`
-(default 2), `--max-seq-len` (default 128), `--dtype`, `--gpu-memory-cap`, `--profile-comm`,
+(default 2), `--max-seq-len` (default 128), `--max-num-batched-tokens`, `--dtype`, `--gpu-memory-cap`, `--profile-comm`,
 `--db`, `--tracer-args=...` and `--profiler-args=...`. Here `--out` and `--db` must start with
 `/out/`, so they land in `./dooly-out/`. GPUs are chosen by the script ([below](#choosing-gpus)),
 not by `--gpus` of `run`. `run-many` takes the same options as the defaults of every line of its
@@ -392,6 +392,23 @@ The summary line then also says how many collective measurements were stored, e.
   core would make small collectives look up to twice as slow. The log names each rank's CPUs
   (`timing thread limited to ...`); `DOOLY_COMM_PIN_CPUS=0` turns this off.
 
+### Long contexts
+
+DoolyProf assumes no prefill chunk size, so it starts its profiling engine with a budget of
+`--max-seq-len` tokens per step (vLLM's `max_num_batched_tokens`). vLLM's start-up runs one forward
+pass of that many tokens, which for a long `--max-seq-len` (262144 for Qwen3.8-27B) can need more
+memory than the GPU has. Then the engine is started again with half the budget, and so on, until it
+starts: the largest budget vLLM accepts on that GPU and TP. Steps with more new tokens than that
+budget are then not measured, since no deployment on that GPU and TP runs them, while KV-cache sizes
+still go up to `--max-seq-len`. The summary says so (`token budget N of M`), and the database keeps
+the budget with the run (`profile_runs.stack_json`, `token_budgets`). Each halving is logged in
+`profile.log` with vLLM's reason: either the start-up pass did not fit, or what it left could not
+hold the KV cache of one `--max-seq-len` sequence. In the second case a higher `--gpu-memory-cap`
+keeps a larger budget: Qwen3.8-27B at 262144 tokens on one A100 80GB (TP 1) starts with 16384 tokens
+at the default cap and with 65536 at `--gpu-memory-cap 0.975`. `--max-num-batched-tokens N`
+sets the budget yourself, e.g. to profile a deployment that chunks prefills at N tokens; it is used
+as given.
+
 ---
 
 ## Models that need a license accepted
@@ -436,6 +453,7 @@ Only `download` uses the internet; tracing and profiling run offline from your c
 | `trace failed (exit N); see .../trace.log` | Read the end of `dooly-out/NAME/trace.log`. If vLLM says the attention backend is not supported on your GPU, try another `--attention-backend`. |
 | `profile exit 1` or `ops without a working parent` above 0 | Read `dooly-out/NAME/profile.log`; please report it with the log. |
 | KV cache too small for the trace batch | Add `--gpu-memory-cap 0.95`. |
+| `token budget N of M (the GPU could not run more ...)` in the summary | A long `--max-seq-len` (e.g. 262144): the profiling engine did not start with a budget of `--max-seq-len` tokens per step, so it was started with half, and so on, until it did ([Long contexts](#long-contexts)). Nothing to do unless you need the longer steps: then `--gpu-memory-cap 0.975` (when `profile.log` says the KV cache did not fit) or a larger `--tp`. |
 | `argument --profiler-args: expected one argument` | Use the `=` form: `--profiler-args=--overwrite`. |
 | `0 result rows` when running again with the same `--out` | Operations already in that folder's `profile.db` are not measured again (DoolyProf reuses what it has). Use a new `--out`, or add `--profiler-args=--overwrite` to measure again. |
 | `Docker Hub has a newer jhkjames1110/doolyprof:latest (built ...) than this machine (built ...)` | Your copy of the image was built before Docker Hub's. Run the `docker pull` command it prints. |
