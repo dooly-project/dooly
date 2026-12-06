@@ -2,6 +2,7 @@ import os
 import socket
 import sqlite3
 import json
+import dataclasses
 import csv
 import time
 from datetime import datetime
@@ -268,6 +269,153 @@ def engine_batch_limits(taint_registry, max_batch_size, max_model_len):
     seqs = max(traced.get("MAX_NUM_REQS", 0), int(max_batch_size or 1))
     tokens = max(traced.get("MAX_NUM_TOKS", 0), int(max_model_len or 1), seqs)
     return tokens, seqs
+
+
+def raw_op_workloads(module, *, max_batch_size, limit, test_counts, dtype, workload_mode):
+    """(generator, sweep largest first) of an op that runs without the model loaded: what
+    Profiler._profile_single_raw_op measures, and what the resolver plans before measuring."""
+    generator = InputGenerator(module=module, max_num_request=max_batch_size, max_num_token=limit,
+                               test_counts=test_counts, dtype=dtype)
+    configs = generator.prepare_inputs(mode=workload_mode, use_batch_config=False)  # no batch config
+    # Sort by size descending so large configs fail early if OOM
+    return generator, sorted(configs, key=lambda c: c.get('num_tokens', 0) * c.get('num_requests', 1),
+                             reverse=True)
+
+
+def allowed_configs(configs, allowed, tp_workers):
+    """The sweep entries whose shape is in ``allowed`` (None: all of them)."""
+    if allowed is None:
+        return configs
+    from doolyprof.profiler.shapes import config_key
+    return [c for c in configs if config_key(c, tp_workers) in allowed]
+
+
+@dataclasses.dataclass
+class ModuleWorkloads:
+    """A vLLM module's sweep (largest first) and what profiling it needs."""
+    generator: Any
+    configs: List[Any]
+    layer_name: Optional[str]
+    owns_cache_layer: bool
+    fused_moe: Any
+
+
+def module_workloads(module, callable_obj, module_caller, *, max_batch_size, limit, test_counts, dtype,
+                     workload_mode) -> ModuleWorkloads:
+    """The sweep of a module that runs where the model is loaded (``module_caller``, a
+    VLLMLayerProfiler): what Profiler._profile_single_module_for_model measures, and what the
+    resolver plans (planned_shapes) before any measuring."""
+    layer_name = None
+    if module.is_module and module_caller is not None:
+        name_to_module = make_dict(module_caller.model)
+        # Prefer the resolver's kernel-matched path when present.
+        # Without this, get_layer_name_by_module defaults to paths[0]
+        # (e.g. layer 0) for every Attention variant, so the second
+        # variant's submodule at layer 1 is profiled with layer 0's
+        # forward_context → KeyError on self.layer_name lookup.
+        resolved_path = getattr(module, '_resolved_path', None)
+        if resolved_path is not None:
+            layer_name = module_caller.get_layer_name_by_module(
+                module.operation_name, {module.operation_name: [resolved_path]}
+            ) or resolved_path
+        else:
+            layer_name = module_caller.get_layer_name_by_module(module.operation_name, name_to_module)
+
+    # A module that is, or contains, a layer the engine registered in a
+    # KV-cache / recurrent-state group needs that layer's metadata and the
+    # attention sweep, whatever its class is called. Without metadata such
+    # layers take vLLM's profile-run path and skip their state compute
+    # (ShortConv drops its causal conv; vLLM 0.17.1's Qwen3_5GatedDeltaNet,
+    # which runs the Gated DeltaNet core itself, asserts). Exact paths only:
+    # the fuzzy layer-name match would also claim MoE modules of the layer.
+    owns_cache_layer = False
+    resolved_path = getattr(module, '_resolved_path', None) if module.is_module else None
+    if resolved_path and module_caller is not None:
+        owns_cache_layer = bool(module_caller.registered_layers_inside(resolved_path))
+    # A raw op bound to an attention / Mamba layer it names (the resolver's
+    # last resort, see enclosing_registered_layer: vLLM's Transformers
+    # backend calls its Attention through .forward(), so the trace has the
+    # op but no module for the layer) gets that layer's metadata and the
+    # attention sweep, as the layer's module would. With an empty forward
+    # context vLLM takes its profile-run path and times nothing.
+    bound = None if module.is_module else getattr(module, 'bound_layer', None)
+    if bound and module_caller is not None and module_caller.has_metadata_builder(bound):
+        layer_name = layer_name or bound
+        owns_cache_layer = True
+
+    # MoE 2-D sweep: if this module is (or contains) a FusedMoE, read top_k /
+    # num_experts from the live layer so the InputGenerator builds the
+    # (num_tokens, activated_experts) grid and we can force routing when timing.
+    from doolyprof.profiler.moe_hook import (
+        find_fused_moe, moe_top_k as _moe_top_k, moe_num_local_experts, moe_expert_placement)
+    fused_moe = find_fused_moe(callable_obj) if module.is_module else None
+    moe_top_k = _moe_top_k(fused_moe) if fused_moe is not None else None
+    # Experts held by this rank: the activated-experts sweep and the
+    # forced routing are per rank (equal to all experts without EP).
+    moe_num_experts = moe_num_local_experts(fused_moe) if fused_moe is not None else None
+    # Experts held by other ranks (non-zero only with expert parallelism)
+    moe_num_remote = len(moe_expert_placement(fused_moe)[1]) if fused_moe is not None else 0
+
+    generator = InputGenerator(
+        module=module,
+        max_num_request=max_batch_size,
+        max_num_token=limit,
+        test_counts=test_counts,
+        dtype=dtype,
+        moe_top_k=moe_top_k,
+        moe_num_experts=moe_num_experts,
+        moe_num_remote_experts=moe_num_remote,
+    )
+
+    # Let the InputGenerator classify the op and pick the right sweep.
+    # Previously forced use_batch_config=True for any registered layer,
+    # which over-swept MoE (FusedMoE / SharedFusedMoE) on kv_cache_size
+    # / prefill_chunk_size axes that don't affect MoE latency.
+    workload_configs = generator.prepare_inputs(mode=workload_mode,
+                                                use_batch_config=True if owns_cache_layer else None)
+
+    # Sort workload configs by size descending so large configs fail early if OOM
+    def get_config_size(config):
+        if isinstance(config, AttentionBatchConfig):
+            return config.batch_size * (config.prefill_chunk_size + config.kv_cache_size)
+        else:
+            return config.get('num_tokens', 0) * config.get('num_requests', 1)
+
+    workload_configs = sorted(workload_configs, key=get_config_size, reverse=True)
+    return ModuleWorkloads(generator, workload_configs, layer_name, owns_cache_layer, fused_moe)
+
+
+def needs_model(module) -> bool:
+    """An op runs where the model is loaded when it is a module, or acts on a registered layer
+    the resolver found its layer-name argument for (``bound_layer``)."""
+    return module.is_module or getattr(module, 'bound_layer', None) is not None
+
+
+def planned_shapes(module, callable_obj, module_caller, *, max_batch_size, limit, test_counts, dtype,
+                   workload_mode, tp_workers):
+    """The shape keys (doolyprof.profiler.shapes) a run measures for this op, from the same sweep
+    the profiler builds, without the attention batches the layer's KV cache cannot hold (the
+    profiler skips those). None when they cannot be planned: the op is then measured whole."""
+    from doolyprof.profiler.shapes import config_key
+    try:
+        if needs_model(module):
+            w = module_workloads(module, callable_obj, module_caller, max_batch_size=max_batch_size,
+                                 limit=limit, test_counts=test_counts, dtype=dtype, workload_mode=workload_mode)
+            configs = w.configs
+            if (w.layer_name and module_caller is not None
+                    and module_caller.needs_metadata(module, w.layer_name)):
+                gid = module_caller.kv_cache_group_of(w.layer_name)
+                configs = [c for c in configs
+                           if not isinstance(c, AttentionBatchConfig) or module_caller.fits_kv_cache(c, gid)]
+        else:
+            _, configs = raw_op_workloads(module, max_batch_size=max_batch_size, limit=limit,
+                                          test_counts=test_counts, dtype=dtype, workload_mode=workload_mode)
+        return frozenset(config_key(c, tp_workers) for c in configs)
+    except Exception as e:  # never stop a run over planning: it measures the op whole
+        from doolyprof.profiler.comm_args import describe_exception
+        print(f"[PLAN] shapes of {module.operation_name} ({module.module_name}) not planned, "
+              f"measured whole: {describe_exception(e)}")
+        return None
 
 
 def _select_overload(op_packet, op_name: str, n_inputs: int, all_overloads: bool = False):
@@ -751,10 +899,8 @@ class Profiler:
             # to_profile_resolved contains 4-tuples: (module, callable, sig_hash, sig_json)
             # An op that acts on a registered layer (the resolver found its
             # layer-name argument, ``bound_layer``) runs where the model is loaded.
-            def _needs_model(m):
-                return m.is_module or getattr(m, 'bound_layer', None) is not None
-            raw_ops = [(m, c, h, j) for m, c, h, j in model.to_profile_resolved if not _needs_model(m)]
-            vllm_modules = [(m, c, h, j) for m, c, h, j in model.to_profile_resolved if _needs_model(m)]
+            raw_ops = [(m, c, h, j) for m, c, h, j in model.to_profile_resolved if not needs_model(m)]
+            vllm_modules = [(m, c, h, j) for m, c, h, j in model.to_profile_resolved if needs_model(m)]
 
             # Phase 1: Profile raw ops in main process (no vLLM needed - maximum GPU memory)
             if raw_ops:
@@ -953,24 +1099,13 @@ class Profiler:
         """Profile a single raw op (is_module=False) without vLLM context."""
         try:
             limit = max_model_len if max_model_len is not None else self.max_seq_len
-
-            generator = InputGenerator(
-                module=module,
-                max_num_request=self.max_batch_size,
-                max_num_token=limit,
-                test_counts=self.attention_config["test_counts"],
-                dtype=self.dtype,
-            )
-
-            workload_configs = generator.prepare_inputs(
-                mode=self.workload_mode,
-                use_batch_config=False  # Raw ops don't use batch config
-            )
-
-            # Sort by size descending so large configs fail early if OOM
-            def get_config_size(config):
-                return config.get('num_tokens', 0) * config.get('num_requests', 1)
-            workload_configs = sorted(workload_configs, key=get_config_size, reverse=True)
+            generator, workload_configs = raw_op_workloads(
+                module, max_batch_size=self.max_batch_size, limit=limit,
+                test_counts=self.attention_config["test_counts"], dtype=self.dtype,
+                workload_mode=self.workload_mode)
+            # shape-aware reuse: only the shapes this run was given (shapes.assign_shapes)
+            workload_configs = allowed_configs(workload_configs, getattr(module, 'allowed_shapes', None),
+                                               self.tp_config)
 
             results = []
             pbar_workload_configs = tqdm(
@@ -1078,84 +1213,15 @@ class Profiler:
             # Use max_model_len as the limit for token counts
             # (Vidur also limits to model's max_position_embeddings, not batch * seq_len)
             limit = max_model_len if max_model_len is not None else self.max_seq_len
-
-            layer_name = None
-            if module.is_module and self.module_caller is not None:
-                name_to_module = make_dict(self.module_caller.model)
-                # Prefer the resolver's kernel-matched path when present.
-                # Without this, get_layer_name_by_module defaults to paths[0]
-                # (e.g. layer 0) for every Attention variant, so the second
-                # variant's submodule at layer 1 is profiled with layer 0's
-                # forward_context → KeyError on self.layer_name lookup.
-                resolved_path = getattr(module, '_resolved_path', None)
-                if resolved_path is not None:
-                    layer_name = self.module_caller.get_layer_name_by_module(
-                        module.operation_name, {module.operation_name: [resolved_path]}
-                    ) or resolved_path
-                else:
-                    layer_name = self.module_caller.get_layer_name_by_module(module.operation_name, name_to_module)
-
-            # A module that is, or contains, a layer the engine registered in a
-            # KV-cache / recurrent-state group needs that layer's metadata and the
-            # attention sweep, whatever its class is called. Without metadata such
-            # layers take vLLM's profile-run path and skip their state compute
-            # (ShortConv drops its causal conv; vLLM 0.17.1's Qwen3_5GatedDeltaNet,
-            # which runs the Gated DeltaNet core itself, asserts). Exact paths only:
-            # the fuzzy layer-name match would also claim MoE modules of the layer.
-            owns_cache_layer = False
-            resolved_path = getattr(module, '_resolved_path', None) if module.is_module else None
-            if resolved_path and self.module_caller is not None:
-                owns_cache_layer = bool(self.module_caller.registered_layers_inside(resolved_path))
-            # A raw op bound to an attention / Mamba layer it names (the resolver's
-            # last resort, see enclosing_registered_layer: vLLM's Transformers
-            # backend calls its Attention through .forward(), so the trace has the
-            # op but no module for the layer) gets that layer's metadata and the
-            # attention sweep, as the layer's module would. With an empty forward
-            # context vLLM takes its profile-run path and times nothing.
-            bound = None if module.is_module else getattr(module, 'bound_layer', None)
-            if bound and self.module_caller is not None and self.module_caller.has_metadata_builder(bound):
-                layer_name = layer_name or bound
-                owns_cache_layer = True
-
-            # MoE 2-D sweep: if this module is (or contains) a FusedMoE, read top_k /
-            # num_experts from the live layer so the InputGenerator builds the
-            # (num_tokens, activated_experts) grid and we can force routing when timing.
-            from doolyprof.profiler.moe_hook import (
-                find_fused_moe, moe_top_k as _moe_top_k, moe_num_local_experts, moe_expert_placement)
-            fused_moe = find_fused_moe(callable_obj) if module.is_module else None
-            moe_top_k = _moe_top_k(fused_moe) if fused_moe is not None else None
-            # Experts held by this rank: the activated-experts sweep and the
-            # forced routing are per rank (equal to all experts without EP).
-            moe_num_experts = moe_num_local_experts(fused_moe) if fused_moe is not None else None
-            # Experts held by other ranks (non-zero only with expert parallelism)
-            moe_num_remote = len(moe_expert_placement(fused_moe)[1]) if fused_moe is not None else 0
-
-            generator = InputGenerator(
-                module=module,
-                max_num_request=self.max_batch_size,
-                max_num_token=limit,
-                test_counts=self.attention_config["test_counts"],
-                dtype=self.dtype,
-                moe_top_k=moe_top_k,
-                moe_num_experts=moe_num_experts,
-                moe_num_remote_experts=moe_num_remote,
-            )
-
-            # Let the InputGenerator classify the op and pick the right sweep.
-            # Previously forced use_batch_config=True for any registered layer,
-            # which over-swept MoE (FusedMoE / SharedFusedMoE) on kv_cache_size
-            # / prefill_chunk_size axes that don't affect MoE latency.
-            workload_configs = generator.prepare_inputs(mode=self.workload_mode,
-                                                        use_batch_config=True if owns_cache_layer else None)
-
-            # Sort workload configs by size descending so large configs fail early if OOM
-            def get_config_size(config):
-                if isinstance(config, AttentionBatchConfig):
-                    return config.batch_size * (config.prefill_chunk_size + config.kv_cache_size)
-                else:
-                    return config.get('num_tokens', 0) * config.get('num_requests', 1)
-
-            workload_configs = sorted(workload_configs, key=get_config_size, reverse=True)
+            w = module_workloads(module, callable_obj, self.module_caller,
+                                 max_batch_size=self.max_batch_size, limit=limit,
+                                 test_counts=self.attention_config["test_counts"], dtype=self.dtype,
+                                 workload_mode=self.workload_mode)
+            generator, layer_name, owns_cache_layer, fused_moe = (
+                w.generator, w.layer_name, w.owns_cache_layer, w.fused_moe)
+            # shape-aware reuse: only the shapes this run was given (shapes.assign_shapes)
+            workload_configs = allowed_configs(w.configs, getattr(module, 'allowed_shapes', None),
+                                               self.tp_config)
 
             results = []
             config_idx = 0

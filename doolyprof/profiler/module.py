@@ -430,42 +430,62 @@ class ModuleComparator:
                 f"number of names ({len(model_names)})"
             )
 
-        # Load existing signatures from database (unless overwrite is True)
-        existing_hashes = set()
+        # Shapes already measured on this device and engine (unless overwrite is True): each
+        # operation is measured only at the shapes its users' sweeps need that are missing, and
+        # every missing shape by one user (shapes.assign_shapes). Modules carry the shapes their
+        # sweep needs as ``planned_shapes`` (run-profiler.py's resolver); without them an
+        # operation is measured whole, by its first user, when the database has none of it.
+        from doolyprof.profiler.shapes import assign_shapes, existing_shapes
+        existing: Dict[str, Set] = {}
         if db_path and not overwrite:
-            existing_hashes = self._load_existing_signatures(db_path, device, engine)
-            if existing_hashes:
-                print(f"[COMPARATOR] Loaded {len(existing_hashes)} signatures already measured on {device} with {engine}")
+            self._load_existing_signatures(db_path, device, engine)  # reports results of other devices
+            existing = existing_shapes(db_path, device, engine)
+            if existing:
+                print(f"[COMPARATOR] {len(existing)} operation(s) already measured on {device} with {engine}: "
+                      f"only the shapes they lack are measured")
         elif overwrite:
             print(f"[COMPARATOR] Overwrite mode enabled - ignoring existing signatures in database")
 
-        pruned: Dict[str, List[Tuple[ModuleInfo, Callable, str]]] = {name: [] for name in model_names}
+        pruned: Dict[str, List[Tuple[ModuleInfo, Callable, str, str]]] = {name: [] for name in model_names}
         all_ops: Dict[str, List[Tuple[ModuleInfo, Callable, str, str]]] = {name: [] for name in model_names}
-        seen_this_session: Set[str] = set()
+        # per signature, its first module in each model that has it: (model, position, entry)
+        users: Dict[str, List[Tuple[str, int, Tuple[ModuleInfo, Callable, str, str]]]] = {}
 
         for model_name, mod_call_tuple in zip(model_names, model_module_infos):
-            for module, callable in mod_call_tuple:
+            seen_in_model: Set[str] = set()
+            for position, (module, callable) in enumerate(mod_call_tuple):
                 signature = self._module_signature(module)
                 sig_hash = self._hash_signature(signature)
                 sig_json = json.dumps(signature + (self._descendant_signature(module),),
                                       sort_keys=True, default=str)
-
-                # print(f"Model Name: {model_name}, Module Name: {module.module_name}, Hash: {sig_hash[:16]}...")
-
+                entry = (module, callable, sig_hash, sig_json)
                 # Always add to all_ops (for model_operations tracking)
-                all_ops[model_name].append((module, callable, sig_hash, sig_json))
+                all_ops[model_name].append(entry)
+                if sig_hash not in seen_in_model:
+                    seen_in_model.add(sig_hash)
+                    users.setdefault(sig_hash, []).append((model_name, position, entry))
 
-                # Skip if already in database (for profiling)
-                if sig_hash in existing_hashes:
-                    print(f" - {module.module_name} with hash {sig_hash[:16]}... already measured on this device and engine, skipping profiling")
+        chosen: Dict[str, List[Tuple[int, Tuple[ModuleInfo, Callable, str, str]]]] = {name: [] for name in model_names}
+        for sig_hash, sig_users in users.items():
+            have = existing.get(sig_hash, set())
+            needs = [(name, getattr(entry[0], "planned_shapes", None)) for name, _, entry in sig_users]
+            assigned = assign_shapes(needs, have)
+            module = sig_users[0][2][0]
+            label = f"{module.operation_name} ({module.module_name}) {sig_hash[:16]}"
+            measured = []
+            for (name, position, entry), shapes in zip(sig_users, assigned):
+                if shapes is not None and not shapes:
                     continue
-
-                # Skip if already seen this session (for profiling)
-                if sig_hash in seen_this_session:
-                    print(f" - {module.module_name} with hash {sig_hash[:16]}... already seen this session, skipping profiling")
-                    continue
-
-                seen_this_session.add(sig_hash)
-                pruned[model_name].append((module, callable, sig_hash, sig_json))
+                entry[0].allowed_shapes = shapes  # None: the whole sweep
+                chosen[name].append((position, entry))
+                measured.append(f"{name}: {'all' if shapes is None else len(shapes)}")
+            needed = set().union(*(n for _, n in needs if n is not None)) if any(n is not None for _, n in needs) else None
+            if measured:
+                extra = f"; {len(have & needed)} of {len(needed)} shapes already measured" if needed is not None and have else ""
+                print(f" - {label}: measured by {', '.join(measured)}{extra}")
+            elif have:
+                print(f" - {label} already measured on this device and engine, skipping profiling")
+        for name in model_names:
+            pruned[name] = [entry for _, entry in sorted(chosen[name], key=lambda e: e[0])]
 
         return pruned, all_ops

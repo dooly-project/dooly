@@ -396,6 +396,23 @@ class VLLMLayerProfiler:
 
         return self._block_table_cache[cache_key]
 
+    def fits_kv_cache(self, batch_config: AttentionBatchConfig, kv_cache_gid: int = 0) -> bool:
+        """Whether the batch's sequences fit the blocks of the layer's KV-cache group (the
+        test _build_common_attention_metadata skips a batch on; planning applies it too, so a
+        batch that cannot be measured here is not planned)."""
+        if batch_config.is_prefill:
+            total_seq_len = batch_config.prefill_chunk_size + batch_config.kv_cache_size
+        else:
+            total_seq_len = batch_config.kv_cache_size + 1
+        kv_cache_spec = self.kv_cache_config.kv_cache_groups[kv_cache_gid].kv_cache_spec
+        block_size = getattr(kv_cache_spec, 'block_size', 512)
+        blocks_per_seq = max(1, (total_seq_len + block_size - 1) // block_size)
+        return batch_config.batch_size * blocks_per_seq <= self.actual_num_blocks
+
+    def kv_cache_group_of(self, layer_name: str) -> int:
+        """The KV-cache group id of a registered layer."""
+        return self._find_metadata_builder_for_layer(layer_name)[2]
+
     def _build_common_attention_metadata(
         self,
         batch_config: AttentionBatchConfig,
@@ -433,10 +450,8 @@ class VLLMLayerProfiler:
         blocks_per_seq = (total_seq_len + block_size - 1) // block_size
         blocks_per_seq = max(1, blocks_per_seq)
 
-        # Check if batch config exceeds available KV cache blocks
-        total_blocks_needed = batch_size * blocks_per_seq
-        if total_blocks_needed > max_num_blocks:
-            # Skip this config - not enough KV cache blocks available
+        # Skip a batch that exceeds the available KV cache blocks
+        if not self.fits_kv_cache(batch_config, kv_cache_gid):
             return None
 
         # Build query_start_loc

@@ -121,7 +121,11 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def resolve_model(model, dtype, attention_backend, flash_attn_version, quantization, max_seq_len, result_queue, gpu, kv_cache_dtype="auto", max_batch_size=1, gpu_memory_cap=0.9):
+def resolve_model(model, dtype, attention_backend, flash_attn_version, quantization, max_seq_len, result_queue, gpu, kv_cache_dtype="auto", max_batch_size=1, gpu_memory_cap=0.9,
+                  plan=None):
+    """Resolve the model's traced ops in its engine; with ``plan`` ({tp, test_counts,
+    workload_mode}), also the shapes each op's sweep measures (``planned_shapes`` on the
+    module), from the same engine, for shape-aware reuse."""
     from doolyprof.profiler.importer import OpImporter
     from doolyprof.profiler.resolver import ModuleResolver
     from doolyprof.profiler.vllm_layer_profiler import VLLMLayerProfiler
@@ -164,7 +168,18 @@ def resolve_model(model, dtype, attention_backend, flash_attn_version, quantizat
 
     resolved_ops = resolver.resolve(model.used_ops)
 
-    result_queue.put([(module, None) for module, _ in resolved_ops])    
+    if plan is not None:
+        from doolyprof.profiler.profiler import planned_shapes
+        n = 0
+        for module, callable_obj in resolved_ops:
+            module.planned_shapes = planned_shapes(
+                module, callable_obj, vlp, max_batch_size=max_batch_size, limit=max_model_len,
+                test_counts=plan["test_counts"], dtype=dtype, workload_mode=plan["workload_mode"],
+                tp_workers=plan["tp"])
+            n += len(module.planned_shapes or ())
+        print(f"[RESOLVER] Planned {n} shapes over {len(resolved_ops)} ops")
+
+    result_queue.put([(module, None) for module, _ in resolved_ops])
 
     print("\nClosing vLLM instance...")
     vlp.close()
@@ -266,7 +281,8 @@ def main() -> None:
 
     for i, model in enumerate(models):
         print(f"[RUNNER] Starting RESOLVER for {model.name}...")
-        p = mp.Process(target=resolve_model, args=(model, dtype, args.attention_backend, args.flash_attn_version, args.quantization, args.max_seq_len, result_queue, args.gpu, args.kv_cache_dtype, args.max_batch_size, args.gpu_memory_cap))
+        plan = {"tp": args.tp, "test_counts": args.test_counts, "workload_mode": args.workload_mode}
+        p = mp.Process(target=resolve_model, args=(model, dtype, args.attention_backend, args.flash_attn_version, args.quantization, args.max_seq_len, result_queue, args.gpu, args.kv_cache_dtype, args.max_batch_size, args.gpu_memory_cap, plan))
         p.start()
         from doolyprof.profiler.utils.procs import get_child_result
         model.to_profile_resolved = get_child_result(p, result_queue, f"resolver for {model.name}")
