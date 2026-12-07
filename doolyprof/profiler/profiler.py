@@ -744,67 +744,48 @@ class Profiler:
 
         return run_results
 
-    def _profile_gpu_busy(
+    def _stream_gate(self):
+        """This process's StreamGate (doolyprof/profiler/gpu_gate.py), made on first use."""
+        if getattr(self, "_gate", None) is None:
+            from doolyprof.profiler.gpu_gate import StreamGate
+            self._gate = StreamGate()
+        return self._gate
+
+    def _profile_gated(
         self,
         run_fn: Callable,
         warmup_runs: int = 5,
         profile_runs: int = 20
     ) -> List[float]:
+        """GPU time of each of `profile_runs` calls of run_fn (ms), without the CPU's launch overhead, for
+        calls that are not timed in a CUDA graph (attention modules: their metadata is built on the CPU).
+
+        After the warm-up (which also has every kernel of the call loaded), the calls, each between two
+        CUDA events, are queued behind a gate that holds the GPU until all of them are queued
+        (doolyprof/profiler/gpu_gate.py); the GPU then runs them back to back, so however long the CPU
+        takes to queue a call, the events see only the GPU's time. If the gate times out (a call made the
+        CPU wait for the GPU, or queuing took longer than the gate's timeout), the calls are timed one at
+        a time instead (_profile_standard, launch overhead included) and a line says so.
         """
-        GPU busy profiling method for minimal CPU overhead and accurate GPU timing.
-
-        This method keeps the GPU busy with background work while the CPU queues
-        up all event recordings in advance. This eliminates CPU scheduling delays
-        between kernel launches and provides more accurate GPU-only timing.
-
-        Benefits:
-        - Eliminates CPU scheduling overhead between iterations
-        - GPU stays busy, avoiding idle time between kernels
-        - More accurate timing for fast operations
-        - Reduces measurement artifacts from CPU-GPU synchronization
-
-        Args:
-            run_fn: Callable that executes the operation to profile
-            warmup_runs: Number of warmup iterations
-            profile_runs: Number of profiling measurements
-
-        Returns:
-            List of timing measurements in milliseconds
-        """
-        # Warmup
         for _ in range(warmup_runs):
             run_fn()
         torch.cuda.synchronize()
 
-        # Create background work tensors (large enough to keep GPU busy)
-        busy_tensor1 = torch.randn(4096, 4096, dtype=torch.float32, device=torch.device("cuda:0"))
-        busy_tensor2 = torch.randn(4096, 4096, dtype=torch.float32, device=torch.device("cuda:0"))
-
-        # Create all events upfront
+        gate = self._stream_gate()
         start_events = [torch.cuda.Event(enable_timing=True) for _ in range(profile_runs)]
         end_events = [torch.cuda.Event(enable_timing=True) for _ in range(profile_runs)]
-
-        # Start GPU busy work (non-blocking on CPU)
-        busy_event = torch.cuda.Event()
-        for _ in range(3):  # Keep GPU busy with background matrix multiplications
-            torch.matmul(busy_tensor1, busy_tensor2)
-        busy_event.record()
-
-        # While GPU is busy, CPU queues up all the event recordings
+        gate.hold()
         for i in range(profile_runs):
             start_events[i].record()
             run_fn()
             end_events[i].record()
-
-        # Wait for everything to complete
+        gate.release()
         torch.cuda.synchronize()
-
-        # Collect all timings
-        timings = []
-        for i in range(profile_runs):
-            timings.append(start_events[i].elapsed_time(end_events[i]))
-
-        return timings
+        if gate.timed_out():
+            print(f"[PROFILER] the GPU could not be held while the calls were queued (the gate gave up after "
+                  f"{gate.timeout_s:g} s): timing them one at a time, launch overhead included", flush=True)
+            return self._profile_standard(run_fn, warmup_runs=0, profile_runs=profile_runs)
+        return [start_events[i].elapsed_time(end_events[i]) for i in range(profile_runs)]
 
     def _init_db(self) -> None:
         """Create the database's tables or bring them up to date (doolyprof.profiler.db), and
@@ -1432,9 +1413,10 @@ class Profiler:
                 run_fn = run_callable_with_context if forward_context else run_callable
 
                 try:
-                    # For Attention modules, use gpu_busy method for accurate timing
+                    # Attention modules are timed eagerly, behind a gate that keeps the CPU's launch
+                    # overhead out of the measurement (_profile_gated)
                     if "Attention" in module.operation_name or owns_cache_layer:
-                        run_results = self._profile_gpu_busy(
+                        run_results = self._profile_gated(
                             run_fn=run_fn,
                             warmup_runs=5,
                             profile_runs=20
