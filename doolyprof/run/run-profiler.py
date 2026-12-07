@@ -205,7 +205,7 @@ def resolve_model(model, dtype, attention_backend, flash_attn_version, quantizat
             module.planned_shapes = planned_shapes(
                 module, callable_obj, vlp, max_batch_size=max_batch_size, limit=max_model_len,
                 test_counts=plan["test_counts"], dtype=dtype, workload_mode=plan["workload_mode"],
-                tp_workers=plan["tp"], token_cap=cap)
+                token_cap=cap)
             n += len(module.planned_shapes or ())
         print(f"[RESOLVER] Planned {n} shapes over {len(resolved_ops)} ops")
 

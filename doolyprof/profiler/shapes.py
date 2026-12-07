@@ -6,6 +6,12 @@ and engine: the shape key below, the same columns the result writer
 sweep that the database does not have yet for its GPU and engine, so a larger sweep after a
 smaller one measures just the new shapes, and models sharing an operation measure each of its
 shapes once (assign_shapes).
+
+The tensor-parallel degree is not part of the key: an operation's signature holds the per-rank
+shapes and the layer's own configuration (heads and KV heads per rank, the MoE layout, backend,
+dtype), so the same signature at another degree does the same work on its GPU, and one
+measurement per batch shape serves every degree (export and import already work this way). The
+degree of the run that measured a row is recorded with it (num_tensor_parallel_workers).
 """
 import sqlite3
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
@@ -13,7 +19,7 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set
 # The batch-configuration columns of a result row, in key order (device and engine are the
 # database query's own filter).
 KEY_FIELDS = ("num_tokens", "num_requests", "is_context", "is_prefill", "kv_cache_size",
-              "prefill_chunk_size", "activated_experts", "local_pairs", "num_tensor_parallel_workers")
+              "prefill_chunk_size", "activated_experts", "local_pairs")
 
 ShapeKey = Tuple[Any, ...]
 
@@ -40,7 +46,7 @@ def _norm(v):
     return int(v) if isinstance(v, bool) else v
 
 
-def shape_key(params: Dict[str, Any], tp_workers: int) -> ShapeKey:
+def shape_key(params: Dict[str, Any]) -> ShapeKey:
     """The shape key of a result with these workload parameters, as the result writer derives it
     (is_context: the three context fields are all set)."""
     is_prefill = params.get("is_prefill")
@@ -49,11 +55,11 @@ def shape_key(params: Dict[str, Any], tp_workers: int) -> ShapeKey:
     is_context = is_prefill is not None and kv_cache_size is not None and prefill_chunk_size is not None
     return tuple(_norm(v) for v in (
         params.get("num_tokens"), params.get("num_requests"), is_context, is_prefill, kv_cache_size,
-        prefill_chunk_size, params.get("activated_experts"), params.get("local_pairs"), tp_workers))
+        prefill_chunk_size, params.get("activated_experts"), params.get("local_pairs")))
 
 
-def config_key(config, tp_workers: int) -> ShapeKey:
-    return shape_key(workload_params(config), tp_workers)
+def config_key(config) -> ShapeKey:
+    return shape_key(workload_params(config))
 
 
 def existing_shapes(db_path: Optional[str], device: Optional[str], engine: Optional[str]) -> Dict[str, Set[ShapeKey]]:

@@ -56,12 +56,19 @@ def test_writer_and_planner_agree_on_shape_keys():
         db = os.path.join(d, "p.db")
         _write(db, {"attn": [PREFILL, DECODE], "lin": [DENSE], "moe": [MOE]})
         got = shapes.existing_shapes(db, "gpu-x", "vllm-x")
-        want = {"attn": {shapes.config_key(PREFILL, 2), shapes.config_key(DECODE, 2)},
-                "lin": {shapes.config_key(DENSE, 2)}, "moe": {shapes.config_key(MOE, 2)}}
+        want = {"attn": {shapes.config_key(PREFILL), shapes.config_key(DECODE)},
+                "lin": {shapes.config_key(DENSE)}, "moe": {shapes.config_key(MOE)}}
         assert got == want, got
         assert shapes.existing_shapes(db, "gpu-y", "vllm-x") == {}  # another GPU: nothing reused
         assert shapes.existing_shapes(db, "gpu-x", "vllm-y") == {}  # another engine: nothing reused
-        assert shapes.config_key(DENSE, 4) not in got["lin"]       # another TP is another shape
+        # another TP degree is the same shape (the signature holds the per-rank shapes): written
+        # again, the rows are updated in place and record the degree of the latest measurement
+        _write(db, {"attn": [PREFILL, DECODE], "lin": [DENSE], "moe": [MOE]}, tp=4)
+        assert shapes.existing_shapes(db, "gpu-x", "vllm-x") == want
+        con = sqlite3.connect(db)
+        assert con.execute("SELECT COUNT(*), MIN(num_tensor_parallel_workers), MAX(num_tensor_parallel_workers) "
+                           "FROM results").fetchone() == (4, 4, 4)
+        con.close()
     assert shapes.existing_shapes(os.path.join(d, "missing.db"), "gpu-x", "vllm-x") == {}
 
 
@@ -82,6 +89,21 @@ def test_rewriting_shapes_updates_them_in_place_and_fast():
     assert elapsed < 15, f"rewriting {len(configs)} rows of one signature took {elapsed:.1f}s"
 
 
+def test_a_run_of_another_tp_degree_reuses_the_shapes():
+    # Qwen3-30B-A3B at TP 2 and Qwen2.5-72B at TP 4 have one attention signature (the same per-rank
+    # heads and KV heads): the second measures nothing the first measured, and only its new shapes
+    small = {"num_tokens": 4, "num_requests": 1}
+    with tempfile.TemporaryDirectory() as d:
+        db = os.path.join(d, "p.db")
+        _write(db, {"h-x": [small, DENSE]}, tp=2)
+        x = _op("x", small, DENSE)
+        pruned, _ = _comparator().prune_overlaps([[(x, None)]], ["A"], db_path=db, device="gpu-x", engine="vllm-x")
+        assert pruned["A"] == []
+        y = _op("x", small, DENSE, MOE)
+        pruned, _ = _comparator().prune_overlaps([[(y, None)]], ["A"], db_path=db, device="gpu-x", engine="vllm-x")
+        assert y.allowed_shapes == {shapes.config_key(MOE)}
+
+
 def test_assign_shapes_rule():
     a, b = frozenset({1, 2, 3}), frozenset({2, 3, 4, 5})
     # missing {1, 2, 4, 5}: B needs most of them (2, 4, 5), A takes what is left (1)
@@ -98,9 +120,9 @@ def test_assign_shapes_rule():
 def test_allowed_configs_filter():
     from doolyprof.profiler.profiler import allowed_configs
     configs = [PREFILL, DECODE, DENSE]
-    assert allowed_configs(configs, None, 2) == configs
-    assert allowed_configs(configs, {shapes.config_key(DECODE, 2)}, 2) == [DECODE]
-    assert allowed_configs(configs, frozenset(), 2) == []
+    assert allowed_configs(configs, None) == configs
+    assert allowed_configs(configs, {shapes.config_key(DECODE)}) == [DECODE]
+    assert allowed_configs(configs, frozenset()) == []
 
 
 def _comparator():
@@ -115,7 +137,7 @@ def _comparator():
 
 def _op(name, *configs):
     return types.SimpleNamespace(module_name=name, operation_name=name,
-                                 planned_shapes=frozenset(shapes.config_key(c, 2) for c in configs))
+                                 planned_shapes=frozenset(shapes.config_key(c) for c in configs))
 
 
 def test_prune_overlaps_measures_each_missing_shape_once():
@@ -130,8 +152,8 @@ def test_prune_overlaps_measures_each_missing_shape_once():
     # x lacks DENSE and MOE: B needs both, so B measures both and A none of x; y is A's alone
     assert [e[0].operation_name for e in pruned["A"]] == ["y"]
     assert [e[0].operation_name for e in pruned["B"]] == ["x"]
-    assert bx.allowed_shapes == {shapes.config_key(DENSE, 2), shapes.config_key(MOE, 2)}
-    assert ay.allowed_shapes == {shapes.config_key(DENSE, 2)}
+    assert bx.allowed_shapes == {shapes.config_key(DENSE), shapes.config_key(MOE)}
+    assert ay.allowed_shapes == {shapes.config_key(DENSE)}
     # every model still lists all of its operations (its model_operations)
     assert [e[2] for e in all_ops["A"]] == ["h-x", "h-y"] and [e[2] for e in all_ops["B"]] == ["h-x"]
 
@@ -143,7 +165,7 @@ def test_prune_overlaps_larger_sweep_measures_only_new_shapes():
         _write(db, {"h-x": [small]})
         x = _op("x", small, DENSE)  # a later run with a larger sweep
         pruned, _ = _comparator().prune_overlaps([[(x, None)]], ["A"], db_path=db, device="gpu-x", engine="vllm-x")
-        assert x.allowed_shapes == {shapes.config_key(DENSE, 2)}
+        assert x.allowed_shapes == {shapes.config_key(DENSE)}
         # everything measured: nothing to profile
         y = _op("x", small)
         pruned, _ = _comparator().prune_overlaps([[(y, None)]], ["A"], db_path=db, device="gpu-x", engine="vllm-x")
@@ -152,7 +174,7 @@ def test_prune_overlaps_larger_sweep_measures_only_new_shapes():
         z = _op("x", small, DENSE)
         pruned, _ = _comparator().prune_overlaps([[(z, None)]], ["A"], db_path=db, overwrite=True,
                                                 device="gpu-x", engine="vllm-x")
-        assert z.allowed_shapes == {shapes.config_key(small, 2), shapes.config_key(DENSE, 2)}
+        assert z.allowed_shapes == {shapes.config_key(small), shapes.config_key(DENSE)}
 
 
 if __name__ == "__main__":

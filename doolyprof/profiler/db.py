@@ -279,14 +279,16 @@ def init_schema(conn):
     # Composite index covering the per-row "does this exact (sig, workload params, device,
     # engine) row already exist?" lookup of the result writer; without it that SELECT is a full
     # scan, making the write phase O(N^2) in result rows.
-    conn.execute("DROP INDEX IF EXISTS idx_results_lookup")
-    conn.execute("DROP INDEX IF EXISTS idx_results_lookup_v2")
+    # The tensor-parallel degree is not part of it (shapes.py): one measurement per batch shape
+    # serves every degree.
+    for old in ("idx_results_lookup", "idx_results_lookup_v2", "idx_results_lookup_v3"):
+        conn.execute(f"DROP INDEX IF EXISTS {old}")
     conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_results_lookup_v3
+        CREATE INDEX IF NOT EXISTS idx_results_lookup_v4
         ON results (signature_hash, num_tokens, num_requests,
                     is_context, is_prefill, kv_cache_size,
                     prefill_chunk_size, activated_experts, local_pairs,
-                    num_tensor_parallel_workers, device, engine)
+                    device, engine)
     """)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS profiled_models (

@@ -124,9 +124,9 @@ def test_planned_shapes_follow_the_cap():
     profiler.raw_op_workloads = lambda module, **kw: (None, list(configs))
     try:
         op = types.SimpleNamespace(is_module=False, operation_name="aten::linear", module_name="Linear")
-        kw = dict(max_batch_size=2, limit=65536, test_counts=1, dtype=None, workload_mode="vidur", tp_workers=1)
-        assert profiler.planned_shapes(op, None, None, **kw) == {config_key(c, 1) for c in configs}
-        assert profiler.planned_shapes(op, None, None, token_cap=4096, **kw) == {config_key(c, 1) for c in configs[:3]}
+        kw = dict(max_batch_size=2, limit=65536, test_counts=1, dtype=None, workload_mode="vidur")
+        assert profiler.planned_shapes(op, None, None, **kw) == {config_key(c) for c in configs}
+        assert profiler.planned_shapes(op, None, None, token_cap=4096, **kw) == {config_key(c) for c in configs[:3]}
     finally:
         profiler.raw_op_workloads = saved
 

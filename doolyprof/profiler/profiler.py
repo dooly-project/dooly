@@ -290,12 +290,12 @@ def raw_op_workloads(module, *, max_batch_size, limit, test_counts, dtype, workl
                              reverse=True)
 
 
-def allowed_configs(configs, allowed, tp_workers):
+def allowed_configs(configs, allowed):
     """The sweep entries whose shape is in ``allowed`` (None: all of them)."""
     if allowed is None:
         return configs
     from doolyprof.profiler.shapes import config_key
-    return [c for c in configs if config_key(c, tp_workers) in allowed]
+    return [c for c in configs if config_key(c) in allowed]
 
 
 @dataclasses.dataclass
@@ -400,7 +400,7 @@ def needs_model(module) -> bool:
 
 
 def planned_shapes(module, callable_obj, module_caller, *, max_batch_size, limit, test_counts, dtype,
-                   workload_mode, tp_workers, token_cap=None):
+                   workload_mode, token_cap=None):
     """The shape keys (doolyprof.profiler.shapes) a run measures for this op, from the same sweep
     the profiler builds, without the attention batches the layer's KV cache cannot hold (the
     profiler skips those) and, with ``token_cap``, the steps of more new tokens than the engine's
@@ -421,7 +421,7 @@ def planned_shapes(module, callable_obj, module_caller, *, max_batch_size, limit
         else:
             _, configs = raw_op_workloads(module, max_batch_size=max_batch_size, limit=limit,
                                           test_counts=test_counts, dtype=dtype, workload_mode=workload_mode)
-        return frozenset(config_key(c, tp_workers) for c in within_budget(configs, token_cap))
+        return frozenset(config_key(c) for c in within_budget(configs, token_cap))
     except Exception as e:  # never stop a run over planning: it measures the op whole
         from doolyprof.profiler.comm_args import describe_exception
         print(f"[PLAN] shapes of {module.operation_name} ({module.module_name}) not planned, "
@@ -1134,7 +1134,7 @@ class Profiler:
             # shape-aware reuse: only the shapes this run was given (shapes.assign_shapes), and no
             # step larger than a reduced engine budget (token_budget.py)
             workload_configs = within_budget(
-                allowed_configs(workload_configs, getattr(module, 'allowed_shapes', None), self.tp_config),
+                allowed_configs(workload_configs, getattr(module, 'allowed_shapes', None)),
                 getattr(model, 'token_cap', None))
 
             results = []
@@ -1252,7 +1252,7 @@ class Profiler:
             # shape-aware reuse: only the shapes this run was given (shapes.assign_shapes), and no
             # step larger than a reduced engine budget (token_budget.py)
             workload_configs = within_budget(
-                allowed_configs(w.configs, getattr(module, 'allowed_shapes', None), self.tp_config),
+                allowed_configs(w.configs, getattr(module, 'allowed_shapes', None)),
                 getattr(model, 'token_cap', None))
 
             results = []
@@ -1841,9 +1841,11 @@ class Profiler:
                 local_pairs = workload_params.get('local_pairs', None)
                 is_context = is_prefill is not None and kv_cache_size is not None and prefill_chunk_size is not None
 
-                # Check if this exact configuration already exists. ``IS`` is SQLite's null-safe
+                # Check if this exact configuration already exists, whatever the tensor-parallel
+                # degree that measured it (the signature holds the per-rank shapes: shapes.py);
+                # num_tensor_parallel_workers records the degree of the latest measurement. ``IS`` is SQLite's null-safe
                 # equality: unlike "(col = ? OR (col IS NULL AND ? IS NULL))", which matches the same
-                # rows, it lets the lookup use every column of idx_results_lookup_v3 instead of only
+                # rows, it lets the lookup use every column of idx_results_lookup_v4 instead of only
                 # signature_hash. With the OR form each lookup scanned all rows of the signature, so
                 # writing a long-context attention sweep (~200k shapes) took tens of minutes.
                 tp_workers = result.get('num_tensor_parallel_workers', self.tp_config)
@@ -1854,11 +1856,9 @@ class Profiler:
                        AND is_context IS ? AND is_prefill IS ?
                        AND kv_cache_size IS ? AND prefill_chunk_size IS ?
                        AND activated_experts IS ? AND local_pairs IS ?
-                       AND num_tensor_parallel_workers = ?
                        AND device IS ? AND engine IS ?""",
                     (sig_hash, num_tokens, num_requests, is_context, is_prefill, kv_cache_size,
-                     prefill_chunk_size, activated_experts, local_pairs,
-                     tp_workers, self.device, self.engine)
+                     prefill_chunk_size, activated_experts, local_pairs, self.device, self.engine)
                 ).fetchone()
 
                 if existing:
@@ -1867,7 +1867,8 @@ class Profiler:
                         """UPDATE results
                            SET mean_latency_ms = ?, median_latency_ms = ?,
                                max_latency_ms = ?, min_latency_ms = ?, std_latency_ms = ?,
-                               input_shapes = ?, run_id = ?, created_at = CURRENT_TIMESTAMP
+                               input_shapes = ?, run_id = ?, num_tensor_parallel_workers = ?,
+                               created_at = CURRENT_TIMESTAMP
                            WHERE id = ?""",
                         (
                             result.get('mean_latency_ms'),
@@ -1877,6 +1878,7 @@ class Profiler:
                             result.get('std_latency_ms'),
                             json.dumps(result.get('input_shapes', [])),
                             self.run_id,
+                            tp_workers,
                             existing[0]
                         )
                     )

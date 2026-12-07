@@ -110,7 +110,7 @@ def _fake_signatures():
 
 def _op(name, *tokens):
     return types.SimpleNamespace(module_name=name, operation_name=name,
-                                 planned_shapes=frozenset(shapes.config_key({"num_tokens": t, "num_requests": 1}, 1)
+                                 planned_shapes=frozenset(shapes.config_key({"num_tokens": t, "num_requests": 1})
                                                           for t in tokens))
 
 
@@ -210,7 +210,7 @@ from doolyprof.profiler import shapes
 stack = {"device": "gpu-x", "engine": "vllm-x", "backend": arg("--attention-backend"), "run_uid": os.urandom(8).hex()}
 if arg("--plan-out"):
     ops = [types.SimpleNamespace(module_name=op, operation_name=op, planned_shapes=frozenset(
-        shapes.config_key({"num_tokens": t, "num_requests": 1}, int(arg("--tp"))) for t in tokens))
+        shapes.config_key({"num_tokens": t, "num_requests": 1}) for t in tokens))
         for op, tokens in MODEL_OPS[model]]
     resolved = os.path.abspath(arg("--plan-out")) + ".resolved"
     pickle.dump({model: [(op, "callable-" + op.operation_name) for op in ops]}, open(resolved, "wb"))
@@ -243,7 +243,7 @@ if arg("--results-out"):
         for key in sorted(allowed if allowed is not None else op.planned_shapes, key=str):
             results.append({"signature_hash": sig, "operation_name": op.operation_name,
                             "workload_params": {"num_tokens": key[0], "num_requests": key[1]},
-                            "num_tensor_parallel_workers": key[-1], "mean_latency_ms": 1.0,
+                            "num_tensor_parallel_workers": int(arg("--tp")), "mean_latency_ms": 1.0,
                             "median_latency_ms": 1.0, "max_latency_ms": 1.0, "min_latency_ms": 1.0,
                             "std_latency_ms": 0.0})
             open(log, "a").write(f"{model} {sig} {key[0]}\n")
