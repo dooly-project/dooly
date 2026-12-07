@@ -221,6 +221,10 @@ entry, resolved = plan["models"][model], pickle.load(open(plan["resolved"], "rb"
 if arg("--results-out"):
     if "fail-measure" in model:
         sys.exit(1)
+    once = os.path.join(os.path.dirname(log), "failed-once-" + model.replace("/", "_"))
+    if "fail-once" in model and not os.path.exists(once):  # a hiccup: fails the first time only
+        open(once, "w").close()
+        sys.exit(1)
     if "wait-for-db" in model:  # finishes only once another run's results are in the database
         import time
         for _ in range(300):
@@ -341,6 +345,35 @@ def test_each_run_is_written_as_soon_as_it_is_measured():
             import sqlite3
             names = sorted(r[0] for r in sqlite3.connect(db).execute("SELECT name FROM run_files"))
             assert names.count("comm.log.gz") == 1 and names.count("write.log.gz") == 2, names
+        finally:
+            cli.TRACER, cli.PROFILER = saved[0], saved[1]
+            if saved[2] is None:
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            else:
+                os.environ["CUDA_VISIBLE_DEVICES"] = saved[2]
+
+
+def test_a_run_that_fails_once_is_retried():
+    import json
+    from doolyprof import cli
+    ops = {"org/fail-once": [["x", [1, 2]]], "org/fine": [["y", [1]]]}
+    saved = (cli.TRACER, cli.PROFILER, os.environ.get("CUDA_VISIBLE_DEVICES"))
+    with _fake_signatures(), tempfile.TemporaryDirectory() as d:
+        stages = os.path.join(d, "stages.py")
+        with open(stages, "w") as f:
+            f.write(FAKE_STAGES)
+        log = os.path.join(d, "measured.txt")
+        os.environ.update(DOOLY_TEST_ROOT=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."),
+                          DOOLY_TEST_OPS=json.dumps(ops), DOOLY_TEST_LOG=log, CUDA_VISIBLE_DEVICES="0")
+        cli.TRACER = cli.PROFILER = stages
+        try:
+            models = os.path.join(d, "models.txt")
+            with open(models, "w") as f:
+                f.write("org/fail-once\norg/fine\n")
+            assert cli.main(["run-many", "--models-file", models, "--out", d]) == 0
+            measured = sorted(open(log).read().split("\n")[:-1])
+            assert measured == ["org/fail-once h-x 1", "org/fail-once h-x 2", "org/fine h-y 1"], measured
+            assert cli._last_run(os.path.join(d, "profile.db")) == 2
         finally:
             cli.TRACER, cli.PROFILER = saved[0], saved[1]
             if saved[2] is None:

@@ -354,6 +354,20 @@ def _on_gpus(gpus, runs, work):
     return [r for r in runs if r in ok]
 
 
+def _with_retry(gpus, runs, work, what):
+    """_on_gpus, then the runs that failed once more: a GPU or driver hiccup (a GPU that briefly
+    reports no CUDA device, seen on cloud VMs) fails a run as surely as a real error, and the worker
+    on such a GPU would otherwise fail every run left in the queue. A run failing again stays failed."""
+    ok = _on_gpus(gpus, runs, work)
+    failed = [r for r in runs if r not in ok]
+    if failed:
+        print(f"[dooly] {what}: trying the {len(failed)} failed run(s) once more", flush=True)
+        for r in failed:
+            r.status = "pending"
+        ok = ok + _on_gpus(gpus, failed, work)
+    return [r for r in runs if r in ok]
+
+
 def _gpus(want, n_runs):
     """(GPU list, lock dirs, None) or (None, [], why not): the GPUs CUDA_VISIBLE_DEVICES names (the
     first ``want`` of them), else ``want`` free GPUs, or as many free ones as there are runs."""
@@ -431,7 +445,7 @@ def _run_many(a, runs, gpus, db):
     print(f"[dooly] {len(runs)} run(s) on GPU(s) {','.join(gpus)} into {db}", flush=True)
 
     print("[dooly] stage 1: trace and plan", flush=True)
-    planned = _on_gpus(gpus, runs, _trace_and_plan)
+    planned = _with_retry(gpus, runs, _trace_and_plan, "trace and plan")
     if not planned:
         print("[dooly] no run could be traced and planned", flush=True)
         return _summary(runs, t_start)
@@ -471,7 +485,7 @@ def _run_many(a, runs, gpus, db):
     order = lpt_order({r.name: (shares[r.name]["measured"] + shares[r.name]["whole"], r.plan_seconds)
                        for r in planned})  # the runs with nothing to measure last: they only write
     by_name = {r.name: r for r in planned}
-    written = _on_gpus(gpus, [by_name[n] for n in order], measure_and_write)
+    written = _with_retry(gpus, [by_name[n] for n in order], measure_and_write, "measure and write")
 
     comm_runs = [r for r in written if r.profile_comm and r.status == "ok"]
     if comm_runs:

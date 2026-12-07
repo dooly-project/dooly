@@ -913,10 +913,21 @@ class Profiler:
             raw_ops = [(m, c, h, j) for m, c, h, j in model.to_profile_resolved if not needs_model(m)]
             vllm_modules = [(m, c, h, j) for m, c, h, j in model.to_profile_resolved if needs_model(m)]
 
-            # Phase 1: Profile raw ops in main process (no vLLM needed - maximum GPU memory)
+            # Phase 1: Profile raw ops (no vLLM needed), in a process of its own like Phase 2. The
+            # main process then never holds GPU memory: a CUDA context and the caching allocator's
+            # blocks left by raw ops measured here (3.7 GiB for a 27B model at 262K tokens) stayed
+            # allocated through Phase 2, so the profiling engine had less memory than the resolver's
+            # engine had when it found the token budget (token_budget.py), and at that budget the
+            # KV cache could no longer hold one max_model_len sequence.
             if raw_ops:
                 print(f"\n[PROFILER] Phase 1: Profiling {len(raw_ops)} raw ops (no vLLM)")
-                raw_results = self._profile_raw_ops(model, raw_ops)
+                p = mp.Process(target=self._profile_raw_ops_subprocess, args=(model, raw_ops, result_queue))
+                p.start()
+                from doolyprof.profiler.utils.procs import get_child_result
+                raw_results = get_child_result(p, result_queue, f"raw-op profiler for {model.name}")
+                p.join()
+                if p.exitcode != 0:
+                    print(f"[PROFILER] WARNING: raw-op subprocess exited with code {p.exitcode}")
                 all_results.extend(raw_results)
 
             # Phase 2: Profile vLLM modules in subprocess (needs vLLM context)
@@ -946,6 +957,10 @@ class Profiler:
             print("="*20)
 
         return all_results, attention_results, attention_kernel_infos
+
+    def _profile_raw_ops_subprocess(self, model, raw_ops, results):
+        """Phase 1 in a process of its own (see _profile_models): its results, all at once."""
+        results.put(self._profile_raw_ops(model, raw_ops))
 
     def _profile_raw_ops(
         self,
