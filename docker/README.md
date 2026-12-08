@@ -228,7 +228,10 @@ Qwen2.5-7B variants, Command R7B and Qwen3-30B-A3B) took 5 minutes, against 10 m
 The run ends with a summary, one line per model. If a model fails, the others are still measured
 and written, and the script exits 1. Run the same command again to measure what the failed model,
 or a job stopped midway, left unmeasured: everything already written is reused. A model's results
-are written when its measuring ends, so one stopped midway is measured again from its start.
+are written when its measuring ends. While it measures, each operation's results are saved in its
+folder as the operation's sweep ends, and a long sweep's every 5 minutes (`DOOLY_SAVE_EVERY_S`), as
+are the results of each part of a split model that finished; the same command writes those into the
+database first (as a run of their own), so only the rest is measured again.
 
 ### Splitting a long sweep
 

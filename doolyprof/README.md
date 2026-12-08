@@ -182,7 +182,10 @@ Options of `run-many` beyond those of the lines:
 Only the coordinating process touches the database, one write at a time, so runs never race on
 it: the database ends up as if the models had been profiled one after another with `run --db`.
 Each run is written as soon as it is measured, so a run that fails, or a job stopped midway, leaves
-only the shapes not yet written unmeasured; the same command again measures them.
+only the shapes not yet written unmeasured; the same command again measures them. What a run had
+measured when it stopped is not lost either: each operation's results are saved in the run's folder
+as its sweep ends, and a long sweep's every 5 minutes (`DOOLY_SAVE_EVERY_S`), and the same command
+writes them into the database (as a run of their own) before it plans.
 
 A model whose sweep takes one GPU many hours (a long `--max-seq-len`) can be measured on several:
 `--split N` deals its shapes into N parts, about 1/N of every operation's sweep each, its slow

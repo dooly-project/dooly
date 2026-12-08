@@ -306,7 +306,17 @@ if arg("--results-out"):
                             "num_tensor_parallel_workers": int(arg("--tp")), "mean_latency_ms": 1.0,
                             "median_latency_ms": 1.0, "max_latency_ms": 1.0, "min_latency_ms": 1.0,
                             "std_latency_ms": 0.0})
-            open(log, "a").write(f"{model} {sig} {key[0]}\n")
+    stop = os.environ.get("DOOLY_TEST_STOP")  # "stop" in a model's name: its job is stopped midway
+    if stop and "stop" in model and stop in os.path.basename(arg("--plan-in")):
+        # what run-profiler.py saves while it measures: here the first operation, then the job is killed
+        from doolyprof.profiler.profiler import results_checkpoint_append
+        results = [x for x in results if x["signature_hash"] == results[0]["signature_hash"]]
+        results_checkpoint_append(arg("--results-out") + ".partial", results)
+        for x in results:
+            open(log, "a").write(f"{model} {x['signature_hash']} {x['workload_params']['num_tokens']}\n")
+        sys.exit(1)
+    for x in results:
+        open(log, "a").write(f"{model} {x['signature_hash']} {x['workload_params']['num_tokens']}\n")
     pickle.dump({"results": results, "stack": stack}, open(arg("--results-out"), "wb"))
     sys.exit(0)
 if arg("--write-results"):
@@ -593,6 +603,68 @@ def test_a_split_run_gets_all_its_gpus_or_is_not_run():
         with contextlib.redirect_stdout(io.StringIO()) as out:
             assert cli.main(["run-many", "--models-file", models, "--out", d]) == 1
         assert "not run: --split 3" in out.getvalue() and not os.path.exists(log), out.getvalue()
+
+
+def test_a_stopped_run_keeps_what_it_measured():
+    import sqlite3
+    from doolyprof import cli
+    ops = {"org/stop": [["x", [1, 2]], ["y", [3, 4]]]}
+    with _stand_in_stages(ops, "0") as (d, models, log):
+        with open(models, "w") as f:
+            f.write("org/stop\n")
+        os.environ["DOOLY_TEST_STOP"] = "plan-in"  # every try is stopped after its first operation
+        try:
+            assert cli.main(["run-many", "--models-file", models, "--out", d]) == 1
+        finally:
+            os.environ.pop("DOOLY_TEST_STOP")
+        run, db = os.path.join(d, "stop-tp1-flashattn"), os.path.join(d, "profile.db")
+        assert os.path.exists(os.path.join(run, "results.pkl.partial"))  # its checkpoint, not yet written
+        open(log, "w").close()
+        # the same command again: the checkpoint goes into the database first, and only y is measured
+        assert cli.main(["run-many", "--models-file", models, "--out", d]) == 0
+        assert sorted(open(log).read().split("\n")[:-1]) == ["org/stop h-y 3", "org/stop h-y 4"]
+        assert not os.path.exists(os.path.join(run, "results.pkl.partial"))
+        got = shapes.existing_shapes(db, "gpu-x", "vllm-x")
+        assert {h: sorted(k[0] for k in v) for h, v in got.items()} == {"h-x": [1, 2], "h-y": [3, 4]}
+        rows = sorted(n for _, n in sqlite3.connect(db).execute(
+            "SELECT run_id, COUNT(*) FROM results GROUP BY run_id").fetchall())
+        assert rows == [2, 2], rows  # the stopped job's run, then this one's
+
+
+def test_a_stopped_split_run_keeps_its_finished_parts_and_checkpoints():
+    import glob
+    import sqlite3
+    from doolyprof import cli
+    ops = {"org/stop": [["x", [1, 2, 3, 4]], ["y", [5, 6, 7, 8]]]}
+    with _stand_in_stages(ops, "0,1") as (d, models, log):
+        with open(models, "w") as f:
+            f.write("org/stop --split 2\n")
+        os.environ["DOOLY_TEST_STOP"] = "part2"  # part 1 finishes; part 2 is stopped after its first operation
+        try:
+            assert cli.main(["run-many", "--models-file", models, "--out", d]) == 1
+        finally:
+            os.environ.pop("DOOLY_TEST_STOP")
+        run, db = os.path.join(d, "stop-tp1-flashattn"), os.path.join(d, "profile.db")
+        left = sorted(os.path.basename(p) for p in glob.glob(os.path.join(run, "results.part*")))
+        assert left == ["results.part1.pkl", "results.part2.pkl.partial"], left
+        before = sorted(open(log).read().split("\n")[:-1])
+        open(log, "w").close()
+        assert cli.main(["run-many", "--models-file", models, "--out", d]) == 0
+        again = sorted(open(log).read().split("\n")[:-1])
+        assert not set(before) & set(again), (before, again)  # nothing measured twice
+        got = shapes.existing_shapes(db, "gpu-x", "vllm-x")
+        assert {h: sorted(k[0] for k in v) for h, v in got.items()} == {"h-x": [1, 2, 3, 4], "h-y": [5, 6, 7, 8]}
+        assert sum(n for _, n in sqlite3.connect(db).execute(
+            "SELECT run_id, COUNT(*) FROM results GROUP BY run_id").fetchall()) == 8
+        # written: no part's results are left for a later rerun to write again
+        assert not glob.glob(os.path.join(run, "results.part*")), os.listdir(run)
+        runs = cli._last_run(db)
+        open(log, "w").close()
+        assert cli.main(["run-many", "--models-file", models, "--out", d]) == 0
+        assert open(log).read() == ""  # every shape is in the database now
+        assert sum(n for _, n in sqlite3.connect(db).execute(
+            "SELECT run_id, COUNT(*) FROM results GROUP BY run_id").fetchall()) == 8
+        assert cli._last_run(db) >= runs
 
 
 def test_cli_reports_a_bad_models_file():
