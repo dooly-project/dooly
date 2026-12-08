@@ -306,6 +306,17 @@ if [ "${1:-}" = "run-many" ]; then  # the models file, read here: every model mu
   [ -f "$host" ] || { echo "[dooly-docker] --models-file $file: no file $host" >&2; exit 2; }
   models=$(sed 's/#.*//' "$host" | awk 'NF { print $1 }')
   runs=$(echo "$models" | grep -c .)
+  split=1 prev=""  # --split N: a run measured in N parts at once, a GPU each (a line's own wins)
+  for a in "$@"; do
+    case $a in --split=*) split=${a#--split=} ;; esac
+    [ "$prev" = "--split" ] && split=$a
+    prev=$a
+  done
+  read -r parts split < <(sed 's/#.*//' "$host" | awk -v d="$split" 'NF {
+      s = d
+      for (i = 2; i <= NF; i++) { if ($i == "--split" && i < NF) s = $(i + 1); else if ($i ~ /^--split=/) s = substr($i, 9) }
+      s = int(s); if (s < 1) s = 1; parts += s; if (s > most) most = s }
+    END { print parts + 0, (most ? most : 1) }')
   missing=$(for model in $models; do
               [[ $model =~ ^[^/.][^/]*/[^/]+$ ]] && [ ! -d "$HF/hub/models--${model//\//--}" ] && echo "$model"
             done)
@@ -363,10 +374,15 @@ free_gpus() {  # comma-separated indices of the GPUs nobody is on
   (IFS=,; echo "${free[*]}")
 }
 
-if [ -n "$runs" ] && [ -z "$N_GIVEN" ]; then  # run-many: a GPU per run, as many as are free now (at least 1)
+if [ -n "$runs" ] && [ -n "$N_GIVEN" ] && [ "$N_GIVEN" -lt "$split" ]; then
+  echo "[dooly-docker] --split $split measures its $split parts at once, a GPU each: $N_GIVEN GPU(s) are too few" >&2
+  exit 2
+fi
+if [ -n "$runs" ] && [ -z "$N_GIVEN" ]; then  # run-many: a GPU per run (per part, with --split), as many as are free now, at least the largest --split
   nfree=$(free_gpus | tr , '\n' | grep -c .)
-  N=$(( runs < nfree ? runs : nfree )); [ "$N" -ge 1 ] || N=1
-  echo "[dooly-docker] run-many: $runs run(s), $nfree free GPU(s): taking $N (--gpus N to choose)" >&2
+  N=$(( parts < nfree ? parts : nfree )); [ "$N" -ge "$split" ] || N=$split
+  [ "$parts" = "$runs" ] && what="$runs run(s)" || what="$runs run(s) in $parts parts (--split up to $split)"
+  echo "[dooly-docker] run-many: $what, $nfree free GPU(s): taking $N (--gpus N to choose)" >&2
 fi
 
 picker=1

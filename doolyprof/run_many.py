@@ -12,7 +12,10 @@ line's (blank lines and text after ``#`` are ignored), e.g.
     Qwen/Qwen2.5-72B      --tp 4 --name qwen2.5-72b-tp4
 
 The options are ``dooly run``'s, plus ``--name`` (the run's folder under DIR; by default the model's
-base name, its parallelism and its attention backend, e.g. ``Qwen3.5-9B-tp1-flashinfer``).
+base name, its parallelism and its attention backend, e.g. ``Qwen3.5-9B-tp1-flashinfer``) and
+``--split N`` (the run's shapes measured in N parts at once, each on a GPU of its own; by default
+the command line's ``--split``, 1), e.g. ``google/gemma-4-31B-it --split 4``. With fewer than N
+GPUs free (or given with --gpus or CUDA_VISIBLE_DEVICES), nothing is run.
 
 It runs in four stages:
 
@@ -26,7 +29,11 @@ It runs in four stages:
 3. Measure and write. Runs are handed to the GPUs biggest share first (the most shapes to
    measure); each measures only what the plan gave it (--plan-in --results-out), and as soon as it
    is done, its results and operations go into the database as one run, with its logs and trace
-   (--plan-in --write-results), one run at a time.
+   (--plan-in --write-results), one run at a time. A run with ``--split N`` has its shapes dealt
+   into N parts (split_plan: about 1/N of every operation's sweep each, big and small shapes alike),
+   handed to the GPUs like runs; once its last part is measured, the parts' results go into the
+   database together, as one run, as if one GPU had measured them. A model whose sweep takes one
+   GPU many hours (long contexts) is measured N times faster on N GPUs.
 4. Collectives. With --profile-comm, once every run is measured, each such run's collectives are
    measured on the first GPUs (recorded with its run).
 
@@ -37,11 +44,13 @@ run that fails, or a job stopped midway (a preempted cloud VM), leaves only the 
 written unmeasured; run the same command again to measure them (what was written is reused).
 """
 import argparse
+import glob
 import os
 import pickle
 import queue
 import re
 import shlex
+import shutil
 import threading
 import time
 
@@ -66,8 +75,9 @@ RUN_OPTIONS = (
 
 
 RUN_DESTS = [flag[2:].replace("-", "_") for flag, _ in RUN_OPTIONS]
-# What the stages hand each other, in a run's folder
+# What the stages hand each other, in a run's folder (PART_FILES: those of a split run's parts)
 STAGE_FILES = ("plan.pkl", "plan.pkl.resolved", "plan-in.pkl", "results.pkl")
+PART_FILES = ("plan-in.part*.pkl", "results.part*.pkl", "profile.part*.log")
 
 
 def _add_run_options(p):
@@ -113,6 +123,7 @@ def parse_models_file(text, defaults):
             raise ValueError(f"line {number}: starts with an option, not a model: {raw.strip()!r}")
         p = argparse.ArgumentParser(prog=f"models file line {number}", add_help=False, exit_on_error=False)
         p.add_argument("--name", default=None)
+        p.add_argument("--split", type=int, default=getattr(defaults, "split", 1))
         _add_run_options(p)
         p.set_defaults(**{k: getattr(defaults, k) for k in RUN_DESTS})
         try:
@@ -121,7 +132,9 @@ def parse_models_file(text, defaults):
             raise ValueError(f"line {number}: {e}") from None
         if unknown:
             raise ValueError(f"line {number}: unknown option(s) {' '.join(unknown)} (the options are dooly run's, "
-                             f"and --name)")
+                             f"--name and --split)")
+        if r.split < 1:
+            raise ValueError(f"line {number}: --split {r.split}: a run is measured in at least one part")
         r.model, r.line = words[0], number
         r.name = re.sub(r"[^A-Za-z0-9._-]+", "-", r.name) if r.name else _default_name(r)
         if r.name in names:
@@ -180,6 +193,45 @@ def global_plan(plans, db_path, overwrite):
     return plan_in, shares
 
 
+def _shape_size(key):
+    """How big a shape (shapes.KEY_FIELDS) is, for dealing shapes out (split_plan): its new tokens
+    plus the KV cache its requests attend to."""
+    tokens, requests, kv = key[0], key[1], key[4]
+    return (tokens if isinstance(tokens, int) else 0) + (kv if isinstance(kv, int) else 0) * (
+        requests if isinstance(requests, int) else 1)
+
+
+def split_plan(plan_in, model, n):
+    """A run's plan-in (global_plan's) as up to ``n`` plan-ins measuring its shapes between them,
+    each shape in exactly one. Every operation's shapes are dealt out largest first (_shape_size),
+    back and forth (0..n-1, then n-1..0, ...), so each part gets about 1/n of every operation's
+    sweep, as many of its slow shapes as of its fast ones. An operation measured over its whole
+    sweep (its shapes unknown) goes whole to one part, in turn. Parts left with nothing to measure
+    are dropped (an operation of fewer shapes than parts)."""
+    entry = plan_in["models"][model]
+    parts = [[] for _ in range(n)]
+    whole = 0
+    for pos, h, j, shapes in entry["profile"]:
+        if shapes is None:
+            parts[(n - 1 - whole) % n].append((pos, h, j, None))  # from the last part: the first gets the biggest shapes
+            whole += 1
+            continue
+        mine = [[] for _ in range(n)]
+        for i, key in enumerate(sorted(shapes, key=lambda k: (-_shape_size(k), repr(k)))):
+            turn, k = divmod(i, n)
+            mine[k if turn % 2 == 0 else n - 1 - k].append(key)
+        for k in range(n):
+            if mine[k]:
+                parts[k].append((pos, h, j, frozenset(mine[k])))
+    return [dict(plan_in, models={model: dict(entry, profile=profile)}) for profile in parts if profile]
+
+
+def _plan_shapes(plan_in, model):
+    """(shapes measured, operations measured over their whole sweep) of a plan-in."""
+    profile = plan_in["models"][model]["profile"]
+    return sum(len(s) for _, _, _, s in profile if s is not None), sum(1 for _, _, _, s in profile if s is None)
+
+
 class _Run:
     """One line of the models file and what its stages left."""
 
@@ -223,12 +275,36 @@ class _Run:
         return False
 
 
+class _Part:
+    """What one GPU measures of a run in stage 3: the whole run (its plan-in.pkl, results.pkl and
+    profile.log), or with --split one of its parts (plan-in.partK.pkl, results.partK.pkl,
+    profile.partK.log, K from 1)."""
+
+    def __init__(self, run, index, count):
+        self.run, self.index, self.count = run, index, count
+        tag = f".part{index + 1}" if count > 1 else ""
+        self.plan_in = run.path(f"plan-in{tag}.pkl")
+        self.results = run.path(f"results{tag}.pkl")
+        self.log = run.path(f"profile{tag}.log")
+        self.name = f"{run.name} part {index + 1}/{count}" if count > 1 else run.name
+        self.status = "pending"
+        self.measured = False
+        self.gpu = None
+
+    def fail(self, why):
+        self.status = f"failed: {why}"
+        return self.run.fail(f"part {self.index + 1} of {self.count}: {why}" if self.count > 1 else why)
+
+
 def _trace_and_plan(r, gpu):
     """Stage 1 for one run on one GPU: its trace, then its plan (--plan-out). False when it failed."""
     os.makedirs(r.path("trace"), exist_ok=True)
     for name in STAGE_FILES:  # an earlier run-many into this folder left them
         if os.path.exists(r.path(name)):
             os.remove(r.path(name))
+    for pattern in PART_FILES:
+        for path in glob.glob(r.path(pattern)):
+            os.remove(path)
     t0 = time.time()
     rc = cli._script(cli.TRACER, ["--model", r.model] + r.par() + ["--attention-backend", r.attention_backend,
                      "--trace_dir", r.path("trace"), "--gpu", gpu] + r.cap() + r.tracer_extra, log=r.path("trace.log"))
@@ -253,16 +329,41 @@ def _trace_and_plan(r, gpu):
     return True
 
 
-def _measure(r, gpu):
-    """Stage 3 for one run on one GPU (--plan-in --results-out). False when it failed."""
+def _measure(part, gpu):
+    """Stage 3 for one run, or one part of a split run, on one GPU (--plan-in --results-out). False
+    when it failed."""
     t0 = time.time()
-    rc = cli._script(cli.PROFILER, r.profiler_cmd(gpu, ["--plan-in", r.path("plan-in.pkl"),
-                                                         "--results-out", r.path("results.pkl")]),
-                     log=r.path("profile.log"))
-    if rc != 0 or not os.path.exists(r.path("results.pkl")):
-        return r.fail(f"measuring failed (exit {rc}); see {r.path('profile.log')}")
-    print(f"[dooly] {r.name}: measured in {time.time() - t0:.0f}s on GPU {gpu}", flush=True)
+    part.gpu = gpu
+    rc = cli._script(cli.PROFILER, part.run.profiler_cmd(gpu, ["--plan-in", part.plan_in,
+                                                                "--results-out", part.results]),
+                     log=part.log)
+    if rc != 0 or not os.path.exists(part.results):
+        return part.fail(f"measuring failed (exit {rc}); see {part.log}")
+    print(f"[dooly] {part.name}: measured in {time.time() - t0:.0f}s on GPU {gpu}", flush=True)
     return True
+
+
+def _merge_parts(r, parts):
+    """A split run's parts as the run's own results.pkl and profile.log, for _write: their results
+    together, under the first part's stack, which also lists every part (``split``: its GPU, result
+    rows and command line), and their logs one after another. Raises ValueError
+    when the parts were measured on GPUs or engines of different kinds, which one database run
+    cannot mix (the GPUs CUDA_VISIBLE_DEVICES names are of more than one kind)."""
+    saved = [_load(p.results) for p in parts]
+    labels = {(s["stack"].get("device"), s["stack"].get("engine"), s["stack"].get("backend")) for s in saved}
+    if len(labels) != 1:
+        raise ValueError("its parts were measured on different GPUs or engines, which one database run cannot mix: "
+                         + "; ".join(f"{p.name}: {s['stack'].get('device')} / {s['stack'].get('engine')}"
+                                     for p, s in zip(parts, saved)))
+    stack = dict(saved[0]["stack"], split=[{"gpu": p.gpu, "rows": len(s["results"]), "argv": s["stack"].get("argv")}
+                                           for p, s in zip(parts, saved)])
+    _dump(r.path("results.pkl"), {"results": [row for s in saved for row in s["results"]], "stack": stack})
+    with open(r.path("profile.log"), "w") as out:
+        for p in parts:
+            out.write(f"===== {p.name}, on GPU {p.gpu}: {p.log} =====\n")
+            with open(p.log, errors="replace") as f:
+                shutil.copyfileobj(f, out)
+            out.write("\n")
 
 
 _WRITE_LOCK = threading.Lock()  # one write into the database at a time
@@ -368,18 +469,29 @@ def _with_retry(gpus, runs, work, what):
     return [r for r in runs if r in ok]
 
 
-def _gpus(want, n_runs):
+def _gpus(want, n_parts, split=1):
     """(GPU list, lock dirs, None) or (None, [], why not): the GPUs CUDA_VISIBLE_DEVICES names (the
-    first ``want`` of them), else ``want`` free GPUs, or as many free ones as there are runs."""
+    first ``want`` of them), else ``want`` free GPUs, or as many free ones as there are runs (parts
+    of runs, with --split), at least ``split``. ``split`` is the largest --split: such a run's parts
+    are measured at once, a GPU each, so with fewer GPUs than that it is not run (its parts would
+    take turns on fewer GPUs, no faster than a smaller --split)."""
     visible = [g.strip() for g in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if g.strip()]
     if visible:
-        return visible[:want] if want else visible, [], None
+        gpus = visible[:want] if want else visible
+        if len(gpus) < split:
+            return None, [], (f"--split {split} measures its {split} parts at once, a GPU each, and "
+                              f"CUDA_VISIBLE_DEVICES names {len(gpus)} GPU(s) ({','.join(gpus)})")
+        return gpus, [], None
+    if want is not None and want < split:
+        return None, [], f"--split {split} measures its {split} parts at once, a GPU each: --gpus {want} is too few"
     n = want
     if n is None:
         from doolyprof.profiler.utils.gpu_memory import free_gpus
         got = free_gpus()
-        n = max(1, min(n_runs, len(got[0]))) if got else 1
+        n = max(split, min(n_parts, len(got[0]))) if got else split
     gpu, locks, why = cli._choose_gpus(n)
+    if gpu is None and split > 1:
+        why = f"--split {split} measures its {split} parts at once, a GPU each: {why}"
     return (gpu.split(",") if gpu else None), locks, why
 
 
@@ -405,12 +517,19 @@ def cmd_run_many(argv):
                                               "OUT/profile.db), e.g. one DoolyDB was imported into")
     p.add_argument("--gpus", type=int, default=None,
                    help="how many GPUs to use (default: the ones CUDA_VISIBLE_DEVICES names, else as many free "
-                        "GPUs as there are runs, or fewer when fewer are free)")
+                        "GPUs as there are runs, or fewer when fewer are free, but at least the largest --split)")
     p.add_argument("--plan-only", action="store_true", help="trace and plan, print the plan, and stop")
     p.add_argument("--overwrite", action="store_true",
                    help="measure every shape again (the database's results are not reused)")
+    p.add_argument("--split", type=int, default=1,
+                   help="measure each run's shapes in N parts at once, each on a GPU of its own, written as one "
+                        "run (a line's own --split wins); --gpus is then by default as many free GPUs as there are "
+                        "parts, and with fewer than N GPUs free, nothing is run")
     _add_run_options(p)
     a = p.parse_args(argv)
+    if a.split < 1:
+        print(f"[dooly] --split {a.split}: a run is measured in at least one part", flush=True)
+        return 2
 
     try:
         with open(a.models_file) as f:
@@ -427,7 +546,7 @@ def cmd_run_many(argv):
     for r in runs:
         os.makedirs(r.out, exist_ok=True)
 
-    gpus, locks, why = _gpus(a.gpus, len(runs))
+    gpus, locks, why = _gpus(a.gpus, sum(r.split for r in runs), max(r.split for r in runs))
     if gpus is None:
         print(f"[dooly] not run: {why}", flush=True)
         return 1
@@ -466,6 +585,20 @@ def _run_many(a, runs, gpus, db):
             print(f"[dooly] {r.name}: its engine started only with max_num_batched_tokens="
                   f"{shares[r.name]['step_token_cap']}: steps of more new tokens are not measured on this GPU "
                   f"and TP", flush=True)
+    parts, sizes = {}, {}  # run name: its parts; part name: (shapes, whole operations) it measures
+    for r in planned:
+        pieces = split_plan(plan_in[r.name], r.model, r.split) if r.split > 1 and shares[r.name]["ops"] else []
+        if len(pieces) < 2:
+            parts[r.name] = [_Part(r, 0, 1)]
+            sizes[r.name] = (shares[r.name]["measured"], shares[r.name]["whole"])
+            continue
+        parts[r.name] = [_Part(r, k, len(pieces)) for k in range(len(pieces))]
+        for part, piece in zip(parts[r.name], pieces):
+            _dump(part.plan_in, piece)
+            sizes[part.name] = _plan_shapes(piece, r.model)
+        print(f"[dooly] {r.name}: measured in {len(pieces)} parts, a GPU each: "
+              + ", ".join(f"{s}" + (f" (+{w} whole)" if w else "") for s, w in (sizes[p.name] for p in parts[r.name]))
+              + " shapes", flush=True)
     if a.plan_only:
         print(f"[dooly] --plan-only: stopping before measuring ({time.time() - t_start:.0f}s)", flush=True)
         return 0
@@ -476,18 +609,41 @@ def _run_many(a, runs, gpus, db):
             _dump(r.path("results.pkl"), {"results": [], "stack": stacks[r.name]})
             print(f"[dooly] {r.name}: nothing to measure", flush=True)
 
-    def measure_and_write(r, gpu):
-        # each run goes into the database as soon as it is measured, so a job stopped midway keeps it
-        if shares[r.name]["ops"] and not _measure(r, gpu):
+    written, parts_lock = [], threading.Lock()
+
+    def measure_and_write(part, gpu):
+        # each run goes into the database as soon as it is measured (a split run: its last part), so a
+        # job stopped midway keeps it
+        r = part.run
+        if shares[r.name]["ops"] and not _measure(part, gpu):
             return False
-        return _write(r, gpu, db)
+        with parts_lock:
+            part.measured = True
+            last = all(p.measured for p in parts[r.name]) and r not in written
+            if last:
+                written.append(r)  # claimed: no other part of the run writes it
+        if not last:
+            print(f"[dooly] {part.name}: waiting for the run's other parts", flush=True)
+            return True
+        try:
+            if part.count > 1:
+                _merge_parts(r, parts[r.name])
+            good = _write(r, gpu, db)
+        except Exception as e:  # noqa: BLE001 -- a part's results that cannot be read, parts of different GPUs
+            good = r.fail(f"writing failed: {type(e).__name__}: {e}")
+        if not good:
+            with parts_lock:  # a retry measures this part again, then writes the run
+                part.measured = False
+                written.remove(r)
+        return good
 
-    order = lpt_order({r.name: (shares[r.name]["measured"] + shares[r.name]["whole"], r.plan_seconds)
-                       for r in planned})  # the runs with nothing to measure last: they only write
-    by_name = {r.name: r for r in planned}
-    written = _with_retry(gpus, [by_name[n] for n in order], measure_and_write, "measure and write")
+    every = [p for r in planned for p in parts[r.name]]
+    by_name = {p.name: p for p in every}
+    order = lpt_order({p.name: (sum(sizes[p.name]), p.run.plan_seconds)
+                       for p in every})  # the runs with nothing to measure last: they only write
+    _with_retry(gpus, [by_name[n] for n in order], measure_and_write, "measure and write")
 
-    comm_runs = [r for r in written if r.profile_comm and r.status == "ok"]
+    comm_runs = [r for r in planned if r in written and r.profile_comm and r.status == "ok"]
     if comm_runs:
         print("[dooly] stage 4: collectives", flush=True)
         for r in runs:

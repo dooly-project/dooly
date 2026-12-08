@@ -133,6 +133,13 @@ model, and writes everything into one database
 All models of one `run-many` must run on one kind of GPU (one device label), since the database run
 is per GPU type and engine; use `--gpus N` or `--devices LIST` to keep it on matching GPUs.
 
+A model whose sweep would take one GPU many hours (a long `--max-seq-len`, e.g. 262144) gets
+`--split N` on its line: its shapes are measured in N parts at once, each on a GPU of its own, and
+written as one run once the last part is done
+([README: Splitting a long sweep](README.md#splitting-a-long-sweep)). Without `--gpus` the script
+takes a free GPU per part and waits until at least N are free (fewer would only make the parts take
+turns); each part needs the memory one unsplit run needs.
+
 ## FlashAttention versions
 
 The `FLASH_ATTN` backend has several FlashAttention versions, and vLLM runs a different one on

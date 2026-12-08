@@ -69,6 +69,53 @@ def test_models_file_rejects_bad_lines():
     assert [r.name for r in runs] == ["Qwen3-8B-tp1-flashattn", "Qwen3-8B-tp2-flashattn"]
 
 
+def test_models_file_split():
+    runs = run_many.parse_models_file("org/a --split 3\norg/b", _defaults(split=2))
+    assert [r.split for r in runs] == [3, 2]  # the line's own, else the command line's
+    assert run_many.parse_models_file("org/a", _defaults())[0].split == 1
+    try:
+        run_many.parse_models_file("org/a --split 0", _defaults())
+    except ValueError as e:
+        assert "line 1" in str(e) and "at least one part" in str(e)
+    else:
+        raise AssertionError("accepted --split 0")
+
+
+def _key(t, kv=None):
+    if kv is None:
+        return shapes.config_key({"num_tokens": t, "num_requests": 1})
+    return shapes.shape_key({"num_tokens": t, "num_requests": 1, "is_prefill": True, "prefill_chunk_size": t,
+                             "kv_cache_size": kv})
+
+
+def test_split_plan_deals_every_shape_to_one_part():
+    x = frozenset(_key(t) for t in range(1, 11))
+    attn = frozenset(_key(t, kv) for t in (16, 256) for kv in (0, 1024, 4096))
+    profile = [(0, "h-x", "jx", x), (1, "h-y", "jy", frozenset([_key(1), _key(2)])), (2, "h-z", "jz", None),
+               (3, "h-a", "ja", attn), (4, "h-w", "jw", None)]
+    every = [(p, h, j) for p, h, j, _ in profile]
+    plan_in = {"resolved": "/r/m", "models": {"m": {"profile": profile, "all": every}}, "budgets": {"m": (8, None)}}
+    parts = run_many.split_plan(plan_in, "m", 3)
+    assert len(parts) == 3
+    for part in parts:  # all but the shapes are the run's
+        assert part["resolved"] == "/r/m" and part["budgets"] == {"m": (8, None)}
+        assert part["models"]["m"]["all"] == every
+    got = [{h: s for _, h, _, s in part["models"]["m"]["profile"]} for part in parts]
+    for h, s in (("h-x", x), ("h-a", attn), ("h-y", {_key(1), _key(2)})):
+        mine = [g[h] for g in got if h in g]
+        assert set().union(*mine) == s and sum(len(m) for m in mine) == len(s)  # each shape in one part
+    assert [len(g["h-x"]) for g in got] == [3, 3, 4]  # dealt back and forth: 10 5 4 | 9 6 3 | 8 7 2 1
+    assert [sum(k[0] for k in g["h-x"]) for g in got] == [19, 18, 18]
+    assert ["h-y" in g for g in got] == [True, True, False]  # two shapes, three parts
+    assert [sorted(h for h, s in g.items() if s is None) for g in got] == [[], ["h-w"], ["h-z"]]  # whole, in turn
+    # the longest KV first: 256+4096, 16+4096, 256+1024 | 16+1024, 256+0, 16+0
+    assert [sorted(run_many._shape_size(k) for k in g["h-a"]) for g in got] == [[16, 4352], [256, 4112], [1040, 1280]]
+    # one part: the run's own plan; more parts than shapes: only parts with something to measure
+    assert run_many.split_plan(plan_in, "m", 1)[0]["models"]["m"]["profile"] == profile
+    small = {"resolved": "/r/m", "models": {"m": {"profile": [(0, "h-y", "jy", frozenset([_key(1)]))], "all": []}}}
+    assert len(run_many.split_plan(small, "m", 4)) == 1
+
+
 def test_stage_commands_of_a_run():
     # a run's options become the stage scripts' arguments, as dooly run passes them; the line's
     # --tracer-args/--profiler-args strings must not hide the run's own methods
@@ -225,6 +272,16 @@ if arg("--results-out"):
     if "fail-once" in model and not os.path.exists(once):  # a hiccup: fails the first time only
         open(once, "w").close()
         sys.exit(1)
+    if "together" in model:  # a split run: finishes only once every part is measuring, each on its GPU
+        import glob, time
+        here = os.path.dirname(arg("--plan-in"))
+        open(os.path.join(here, f"started-{os.path.basename(arg('--plan-in'))}-gpu{arg('--gpu')}"), "w").close()
+        for _ in range(300):
+            if len(glob.glob(os.path.join(here, "started-*"))) >= len(glob.glob(os.path.join(here, "plan-in.part*"))):
+                break
+            time.sleep(0.1)
+        else:
+            sys.exit(2)
     if "wait-for-db" in model:  # finishes only once another run's results are in the database
         import time
         for _ in range(300):
@@ -380,6 +437,123 @@ def test_a_run_that_fails_once_is_retried():
                 os.environ.pop("CUDA_VISIBLE_DEVICES", None)
             else:
                 os.environ["CUDA_VISIBLE_DEVICES"] = saved[2]
+
+
+@contextlib.contextmanager
+def _stand_in_stages(ops, gpus):
+    """A temporary folder where run-many runs FAKE_STAGES on ``ops`` and CUDA_VISIBLE_DEVICES=gpus;
+    yields (folder, models file, log of what was measured)."""
+    import json
+    from doolyprof import cli
+    saved = (cli.TRACER, cli.PROFILER, os.environ.get("CUDA_VISIBLE_DEVICES"))
+    with _fake_signatures(), tempfile.TemporaryDirectory() as d:
+        stages = os.path.join(d, "stages.py")
+        with open(stages, "w") as f:
+            f.write(FAKE_STAGES)
+        log = os.path.join(d, "measured.txt")
+        os.environ.update(DOOLY_TEST_ROOT=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."),
+                          DOOLY_TEST_OPS=json.dumps(ops), DOOLY_TEST_LOG=log, CUDA_VISIBLE_DEVICES=gpus)
+        cli.TRACER = cli.PROFILER = stages
+        try:
+            yield d, os.path.join(d, "models.txt"), log
+        finally:
+            cli.TRACER, cli.PROFILER = saved[0], saved[1]
+            if saved[2] is None:
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            else:
+                os.environ["CUDA_VISIBLE_DEVICES"] = saved[2]
+
+
+def test_a_split_run_is_measured_on_several_gpus_and_written_as_one_run():
+    import glob
+    import json
+    import sqlite3
+    from doolyprof import cli
+    ops = {"org/together": [["x", [1, 2, 3, 4, 5, 6, 7]], ["y", [1, 2]], ["z", [5]]], "org/plain": [["w", [3]]]}
+    with _stand_in_stages(ops, "0,1,2") as (d, models, log):
+        with open(models, "w") as f:
+            f.write("org/together --split 3\norg/plain\n")
+        # together's parts finish only once all three are measuring: one after another, they would fail
+        assert cli.main(["run-many", "--models-file", models, "--out", d]) == 0
+        measured = sorted(open(log).read().split("\n")[:-1])
+        assert measured == sorted([f"org/together h-x {t}" for t in range(1, 8)] + ["org/together h-y 1",
+                                  "org/together h-y 2", "org/together h-z 5", "org/plain h-w 3"]), measured
+        run = os.path.join(d, "together-tp1-flashattn")
+        started = sorted(os.path.basename(p) for p in glob.glob(os.path.join(run, "started-*")))
+        assert len(started) == 3 and len({s.rsplit("-gpu", 1)[1] for s in started}) == 3, started  # 3 GPUs
+        db = os.path.join(d, "profile.db")
+        assert cli._last_run(db) == 2  # one database run for the split run, one for plain
+        got = shapes.existing_shapes(db, "gpu-x", "vllm-x")
+        assert {h: sorted(k[0] for k in v) for h, v in got.items()} == {
+            "h-x": list(range(1, 8)), "h-y": [1, 2], "h-z": [5], "h-w": [3]}
+        rows = dict(sqlite3.connect(db).execute(
+            "SELECT run_id, COUNT(*) FROM results GROUP BY run_id").fetchall())
+        assert sorted(rows.values()) == [1, 10], rows
+        split_run = max(rows, key=rows.get)
+        stack = json.loads(sqlite3.connect(db).execute("SELECT stack_json FROM profile_runs WHERE run_id = ?",
+                                                       (split_run,)).fetchone()[0])
+        assert sorted(p["gpu"] for p in stack["split"]) == ["0", "1", "2"]  # the run's record lists its parts
+        assert sum(p["rows"] for p in stack["split"]) == 10
+        log_text = open(os.path.join(run, "profile.log")).read()  # the parts' logs, recorded with the run
+        assert all(f"together-tp1-flashattn part {k}/3, on GPU" in log_text for k in (1, 2, 3)), log_text
+
+
+def test_a_split_run_retries_a_failed_part_and_fails_without_writing():
+    from doolyprof import cli
+    ops = {"org/fail-once": [["x", [1, 2, 3, 4]]], "org/fail-measure": [["w", [1, 2]]]}
+    with _stand_in_stages(ops, "0,1") as (d, models, log):
+        with open(models, "w") as f:
+            f.write("org/fail-once\n")
+        # the first part to measure fails once: measured again, then the run is written once
+        assert cli.main(["run-many", "--models-file", models, "--out", d, "--split", "2"]) == 0
+        assert sorted(open(log).read().split("\n")[:-1]) == [f"org/fail-once h-x {t}" for t in (1, 2, 3, 4)]
+        assert cli._last_run(os.path.join(d, "profile.db")) == 1
+        # parts that fail for good: the run is not written
+        with open(models, "w") as f:
+            f.write("org/fail-measure --split 2\n")
+        assert cli.main(["run-many", "--models-file", models, "--out", d]) == 1
+        assert cli._last_run(os.path.join(d, "profile.db")) == 1
+
+
+def test_a_split_run_gets_all_its_gpus_or_is_not_run():
+    import io
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from cli_run_test import GiB, OTHER, _machine
+    from doolyprof import cli
+    other = (6 * GiB, [(1001, 6 * GiB)])  # another user's job
+    two_free = [other, (0, []), other, (0, [])]
+
+    def gpus(machine, want, parts, split):
+        with machine, contextlib.redirect_stdout(io.StringIO()):
+            return run_many._gpus(want, parts, split)
+
+    with tempfile.TemporaryDirectory() as d:
+        # 4 free GPUs, one run with --split 2: two of them, locked
+        got, locks, why = gpus(_machine([(0, [])] * 4, lock_dir=d), None, 2, 2)
+        assert len(got) == 2 and len(locks) == 2 and why is None, (got, locks, why)
+        cli._release(locks)
+        # 2 free, --split 2 and a plain run (3 parts): the two; the plain run takes its turn
+        got, locks, why = gpus(_machine(two_free, users={1001: OTHER}, lock_dir=d), None, 3, 2)
+        assert got == ["1", "3"] and why is None, (got, why)
+        cli._release(locks)
+        # 2 free, --split 4: not run (its parts would take turns), nothing locked, and it says why
+        got, locks, why = gpus(_machine(two_free, users={1001: OTHER}, lock_dir=d), None, 4, 4)
+        assert got is None and locks == [], got
+        assert "--split 4" in why and "4 free GPU(s) needed, 2 free" in why and "GPU 0: processes of other users" in why
+        # too few asked for, or named
+        got, locks, why = gpus(_machine([(0, [])] * 4, lock_dir=d), 2, 4, 4)
+        assert got is None and "--gpus 2 is too few" in why, why
+        got, locks, why = gpus(_machine([(0, [])] * 4, visible="2,3", lock_dir=d), None, 4, 4)
+        assert got is None and "CUDA_VISIBLE_DEVICES names 2 GPU(s) (2,3)" in why, why
+        assert gpus(_machine([(0, [])] * 4, visible="2,3", lock_dir=d), None, 2, 2) == (["2", "3"], [], None)
+        assert os.listdir(d) == []
+    # run-many itself stops before tracing
+    with _stand_in_stages({"org/big": [["x", [1, 2, 3]]]}, "0,1") as (d, models, log):
+        with open(models, "w") as f:
+            f.write("org/big --split 3\n")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            assert cli.main(["run-many", "--models-file", models, "--out", d]) == 1
+        assert "not run: --split 3" in out.getvalue() and not os.path.exists(log), out.getvalue()
 
 
 def test_cli_reports_a_bad_models_file():
