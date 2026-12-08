@@ -98,34 +98,6 @@ def test_export_import_round_trip():
         _same_tree(f"{d}/t1", f"{d}/t2")
 
 
-def test_operation_rows_name_what_they_measure():
-    import csv
-    with tempfile.TemporaryDirectory() as d:
-        _fill(f"{d}/a.db", "gpu-x")
-        profiles.export_db(f"{d}/a.db", f"{d}/t")
-        folder = f"{d}/t/compute/gpu-x/vllm-0.33.0/FLASH_ATTN-fa2/org/model-a/tp2-bfloat16-kvauto"
-        path = f"{folder}/aten-linear-s2.csv"
-        rows = list(csv.DictReader(open(path)))
-        assert list(rows[0])[:len(profiles.IDENTITY)] == profiles.IDENTITY, list(rows[0])
-        assert {tuple(r[c] for c in profiles.IDENTITY) for r in rows} == {
-            ("org/model-a", "gpu-x", "vllm-0.33.0", "FLASH_ATTN-fa2", "tp2-bfloat16-kvauto", "aten::linear", "s2")}
-        text = open(path).read()
-        open(path, "w").write(text.replace("org/model-a", "org/model-b"))   # a wrong name: verify says so
-        problems, _ = profiles.verify_tree(f"{d}/t")
-        assert problems and all("aten-linear-s2.csv" in p and "differs" in p for p in problems), problems
-        # A file written before the columns: imports the same rows, and verify asks for a new export
-        old = [c for c in profiles.RESULT_COLUMNS if c not in profiles.IDENTITY]
-        with open(path, "w", newline="") as f:
-            w = csv.DictWriter(f, old, extrasaction="ignore", lineterminator="\n")
-            w.writeheader()
-            w.writerows(rows)
-        done = profiles.import_tree(f"{d}/t", f"{d}/b.db")
-        assert done["result_rows_added"] == 6, done
-        profiles.export_db(f"{d}/b.db", f"{d}/t2")
-        assert open(f"{d}/t2/{os.path.relpath(path, f'{d}/t')}").read() == text
-        assert any("aten-linear-s2.csv" in p and "differs" in p for p in profiles.verify_tree(f"{d}/t")[0])
-
-
 def test_flash_attn_versions_stay_separate_deployments():
     with tempfile.TemporaryDirectory() as d:
         _fill(f"{d}/a.db", "gpu-x", sigs=("s1", "s2"))
@@ -209,9 +181,7 @@ def test_one_measurement_per_batch_shape_whatever_the_tp_degree():
         assert done["deployments"] == 2 and done["duplicate_rows"] == 0, done
         base = f"{d}/m/compute/gpu-x/vllm-0.33.0/FLASH_ATTN-fa2/org/model-a"
         for f in ("Attention-s1.csv", "aten-linear-s2.csv"):   # both deployments: the TP 1 run's rows, once
-            # the same rows; each file names its own deployment
-            tp1, tp2 = (open(f"{base}/{dep}/{f}").read() for dep in ("tp1-bfloat16-kvauto", "tp2-bfloat16-kvauto"))
-            assert tp1.count("tp1-bfloat16-kvauto") == 3 and tp1.replace("tp1-bfloat16", "tp2-bfloat16") == tp2
+            assert filecmp.cmp(f"{base}/tp1-bfloat16-kvauto/{f}", f"{base}/tp2-bfloat16-kvauto/{f}", shallow=False)
             assert filecmp.cmp(f"{base}/tp1-bfloat16-kvauto/{f}",
                                f"{d}/t1/compute/gpu-x/vllm-0.33.0/FLASH_ATTN-fa2/org/model-a/tp1-bfloat16-kvauto/{f}",
                                shallow=False)
