@@ -243,6 +243,7 @@ class _Run:
         self.status = "pending"
         self.plan_seconds = 0.0
         self.rows = None
+        self.oom_skipped = 0  # shapes it skipped because they ran out of GPU memory (profile.log)
         self.run_uid = None
         tracer_extra, profiler_extra = cli._stage_args(r)
         self.tracer_extra, self.profiler_extra = tracer_extra, profiler_extra
@@ -389,6 +390,12 @@ def _write(r, gpu, db):
         unresolved = f.read().count("no working parent")
     r.status = "ok" if not unresolved else f"{unresolved} ops without a working parent (see {r.path('plan.log')})"
     print(f"[dooly] {r.name}: wrote {r.rows} result rows as run {r.run_uid or '?'}", flush=True)
+    if os.path.exists(r.path("profile.log")):  # none when the run had nothing to measure
+        with open(r.path("profile.log"), errors="replace") as f:
+            r.oom_skipped = f.read().count(cli.OOM_SKIP)
+    if r.oom_skipped:
+        print(f"[dooly] {r.name}: {r.oom_skipped} of its shapes were not measured: they ran out of GPU memory "
+              f"(`{cli.OOM_SKIP}` in {r.path('profile.log')})", flush=True)
     return True
 
 
@@ -582,9 +589,10 @@ def _run_many(a, runs, gpus, db):
     _plan_table(planned, shares)
     for r in planned:
         if shares[r.name]["step_token_cap"]:
-            print(f"[dooly] {r.name}: its engine started only with max_num_batched_tokens="
-                  f"{shares[r.name]['step_token_cap']}: steps of more new tokens are not measured on this GPU "
-                  f"and TP", flush=True)
+            print(f"[dooly] {r.name}: steps of more than {shares[r.name]['step_token_cap']} new tokens are not "
+                  f"measured on this GPU and TP: its engine started with no larger token budget, or its "
+                  f"attention-style layers run out of memory in larger steps ({r.path('plan.log')} says which)",
+                  flush=True)
     parts, sizes = {}, {}  # run name: its parts; part name: (shapes, whole operations) it measures
     for r in planned:
         pieces = split_plan(plan_in[r.name], r.model, r.split) if r.split > 1 and shares[r.name]["ops"] else []
@@ -657,6 +665,8 @@ def _summary(runs, t_start):
     width = max(len(r.name) for r in runs)
     for r in runs:
         rows = f"{r.rows} rows" if r.rows is not None else ""
+        if r.oom_skipped:
+            rows += f", {r.oom_skipped} shapes not measured (out of GPU memory)"
         print(f"  {r.name.ljust(width)}  {r.status}  {rows}", flush=True)
     bad = [r for r in runs if r.status != "ok"]
     if bad:

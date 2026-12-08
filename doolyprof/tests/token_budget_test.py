@@ -3,6 +3,8 @@
 The engine starts with max_num_batched_tokens = max_model_len; when vLLM's start-up runs out of
 memory it is started again with half the budget, down to a floor, and steps of more new tokens
 than the budget it started with are neither planned nor measured (KV-cache sizes are not capped).
+The cap on a step's new tokens is lowered further to the largest step the attention-style layers
+run in, which vLLM's start-up pass never tried (profiler.fitting_step_cap).
 
 Runs directly: ``python doolyprof/tests/token_budget_test.py``. CPU only.
 """
@@ -129,6 +131,68 @@ def test_planned_shapes_follow_the_cap():
         assert profiler.planned_shapes(op, None, None, token_cap=4096, **kw) == {config_key(c) for c in configs[:3]}
     finally:
         profiler.raw_op_workloads = saved
+
+
+def test_the_largest_step_that_fits_is_found_by_bisection():
+    steps = [1, 512, 4096, 16384, 30976, 40000, 65536]
+    tried = []
+
+    def fits_below(limit):
+        def fits(step):
+            tried.append(step)
+            return step <= limit
+        return fits
+
+    assert tb.largest_fitting(steps, fits_below(31000)) == 30976
+    assert tried[0] == 65536 and len(tried) <= 4, tried  # the largest first, then bisection
+    tried.clear()
+    assert tb.largest_fitting(steps, fits_below(10 ** 6)) == 65536 and tried == [65536]  # fits: one try
+    assert tb.largest_fitting(steps, fits_below(0)) is None
+    assert tb.largest_fitting([], fits_below(1)) is None
+    for limit in range(0, 70000, 997):  # every limit, against a plain scan
+        assert tb.largest_fitting(steps, fits_below(limit)) == max([s for s in steps if s <= limit], default=None)
+
+
+def test_attention_layers_that_run_out_of_memory_lower_the_cap():
+    from doolyprof.profiler import profiler
+
+    def attn(prefill, kv=0):
+        return AttentionBatchConfig(prefill_chunk_size=prefill, kv_cache_size=kv, batch_size=1, is_prefill=True)
+    sweeps = {  # largest first, as module_workloads sorts them
+        "GatedDeltaNet": [attn(65536), attn(40000, 100000), attn(30976, 200000), attn(30976), attn(16384),
+                          attn(1, 262000)],
+        "Attention": [attn(65536), attn(50000), attn(20000, 100000), attn(1024)],
+        "MLP": [{"num_tokens": 65536, "num_requests": 1}]}
+    tried = []
+
+    def fits(module, callable_obj, caller, w, config):  # the Gated DeltaNet core fits up to ~31K tokens
+        tried.append((module.module_name, config.num_tokens, config.kv_cache_size))
+        return config.num_tokens <= 31000
+    caller = types.SimpleNamespace(needs_metadata=lambda m, layer: m.module_name != "MLP",
+                                   kv_cache_group_of=lambda layer: 0,
+                                   fits_kv_cache=lambda c, gid: c.prefill_chunk_size + c.kv_cache_size <= 262144)
+    saved = profiler.module_workloads, profiler._fits_in_memory
+    profiler.module_workloads = lambda module, *a, **kw: profiler.ModuleWorkloads(
+        None, sweeps[module.module_name], "layers.0." + module.module_name, True, None)
+    profiler._fits_in_memory = fits
+    try:
+        ops = [(types.SimpleNamespace(is_module=True, module_name=n, operation_name=n), object())
+               for n in ("GatedDeltaNet", "Attention", "MLP")]
+        kw = dict(max_batch_size=1, limit=262144, test_counts=1, dtype=None, workload_mode="vidur",
+                  log=lambda _: None)
+        assert profiler.fitting_step_cap(ops, caller, token_cap=65536, **kw) == 30976
+        # its largest step first; at 30976 new tokens the batch with the most KV cache is the one tried
+        assert tried[0] == ("GatedDeltaNet", 65536, 0), tried
+        assert ("GatedDeltaNet", 30976, 200000) in tried and ("GatedDeltaNet", 30976, 0) not in tried, tried
+        # the next op is tried only up to the lowered cap (its largest such step fits: once); the MLP,
+        # which vLLM's start-up pass ran, is not tried
+        assert [t for t in tried if t[0] != "GatedDeltaNet"] == [("Attention", 20000, 100000)], tried
+        # everything fits: one try per op, and the cap is left as it was (None: not capped)
+        tried.clear()
+        profiler._fits_in_memory = lambda module, c, caller, w, config: tried.append(config.num_tokens) or True
+        assert profiler.fitting_step_cap(ops, caller, token_cap=None, **kw) is None and tried == [65536, 65536]
+    finally:
+        profiler.module_workloads, profiler._fits_in_memory = saved
 
 
 if __name__ == "__main__":

@@ -13,6 +13,12 @@ command line is used as it is, without halving.
 Two limits meet here: the start-up pass of the budget's tokens must fit, and what is left after it
 must hold the KV cache of one max_model_len sequence (vLLM refuses to start otherwise). When the
 second one is what stops a budget, a larger gpu_memory_cap keeps a larger budget.
+
+The start-up pass does not run the core of attention-style layers (they find no metadata and
+return), so an engine that starts with a budget can still run out of memory in their largest
+steps. profiler.fitting_step_cap runs each such op once at its largest step in the engine and,
+when that does not fit, lowers the cap on a step's new tokens to the largest step that does
+(largest_fitting); the cap then drops steps as a reduced budget does.
 """
 from typing import Any, Callable, Iterable, List, Optional, Tuple
 
@@ -58,6 +64,25 @@ def find_budget(attempt: Callable[[int], Tuple[bool, Any]], budget: int, floor: 
         log(f"[BUDGET] the engine did not start for lack of memory with max_num_batched_tokens={budget} "
             f"({_first_line(value)}); trying {smaller}")
         budget = smaller
+
+
+def largest_fitting(steps: List[int], fits: Callable[[int], bool]) -> Optional[int]:
+    """The largest of ``steps`` (ascending) for which ``fits(step)`` holds: the largest is tried
+    first, and when it does not fit, the rest by bisection, on the premise that a step fits when a
+    larger one does (a step's memory grows with its tokens). None when not even the smallest
+    fits."""
+    if not steps:
+        return None
+    if fits(steps[-1]):
+        return steps[-1]
+    lo, hi = -1, len(steps) - 1  # steps[hi] does not fit; steps[lo] does (-1: none found yet)
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if fits(steps[mid]):
+            lo = mid
+        else:
+            hi = mid
+    return steps[lo] if lo >= 0 else None
 
 
 def _first_line(text, limit=300) -> str:

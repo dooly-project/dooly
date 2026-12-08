@@ -199,13 +199,15 @@ def resolve_model(model, dtype, attention_backend, flash_attn_version, quantizat
     resolved_ops = resolver.resolve(model.used_ops)
 
     if plan is not None:
-        from doolyprof.profiler.profiler import planned_shapes
+        from doolyprof.profiler.profiler import fitting_step_cap, planned_shapes
+        sweep = dict(max_batch_size=max_batch_size, limit=max_model_len, test_counts=plan["test_counts"],
+                     dtype=dtype, workload_mode=plan["workload_mode"])
+        # the start-up pass that accepted the budget skipped the attention layers' core: their
+        # largest steps are tried in this engine, and the cap lowered to what fits
+        cap = fitting_step_cap(resolved_ops, vlp, token_cap=cap, **sweep)
         n = 0
         for module, callable_obj in resolved_ops:
-            module.planned_shapes = planned_shapes(
-                module, callable_obj, vlp, max_batch_size=max_batch_size, limit=max_model_len,
-                test_counts=plan["test_counts"], dtype=dtype, workload_mode=plan["workload_mode"],
-                token_cap=cap)
+            module.planned_shapes = planned_shapes(module, callable_obj, vlp, token_cap=cap, **sweep)
             n += len(module.planned_shapes or ())
         print(f"[RESOLVER] Planned {n} shapes over {len(resolved_ops)} ops")
 
@@ -424,8 +426,10 @@ def _resolve(args, model, dtype, plan, result_queue):
     model.to_profile_resolved = got["resolved"]
     model.token_budget, model.token_cap = budget, got["cap"]
     if got["cap"]:
+        why = ("" if got["cap"] >= budget else
+               f" (its attention-style layers run out of memory in larger steps; see the [BUDGET] lines above)")
         print(f"[BUDGET] {model.name}: engine started with max_num_batched_tokens={budget} (default {default}); "
-              f"steps of more than {budget} new tokens are not measured on this GPU and TP")
+              f"steps of more than {got['cap']} new tokens are not measured on this GPU and TP{why}")
 
 
 def main() -> None:

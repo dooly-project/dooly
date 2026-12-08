@@ -298,6 +298,9 @@ if arg("--results-out"):
         op, callable_obj = resolved[pos]
         assert callable_obj == "callable-" + op.operation_name  # positions index the resolved ops
         for key in sorted(allowed if allowed is not None else op.planned_shapes, key=str):
+            if "oom" in model and key[0] >= 4:  # the profiler skips a shape that runs out of memory
+                print(f"[PROFILER] OOM for {op.operation_name} with config {{'num_tokens': {key[0]}}}, skipping...")
+                continue
             results.append({"signature_hash": sig, "operation_name": op.operation_name,
                             "workload_params": {"num_tokens": key[0], "num_requests": key[1]},
                             "num_tensor_parallel_workers": int(arg("--tp")), "mean_latency_ms": 1.0,
@@ -366,6 +369,42 @@ def test_run_many_end_to_end_with_stand_in_stages():
             # w and y@9 were the failed run's: not measured; y@1, y@5 were in the database already
             assert not os.path.exists(log)
             assert cli._last_run(os.path.join(d, "profile.db")) == 7
+        finally:
+            cli.TRACER, cli.PROFILER = saved[0], saved[1]
+            if saved[2] is None:
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            else:
+                os.environ["CUDA_VISIBLE_DEVICES"] = saved[2]
+
+
+def test_shapes_that_ran_out_of_memory_are_reported():
+    import contextlib
+    import io
+    import json
+    from doolyprof import cli
+    ops = {"org/oom": [["x", [1, 2, 4, 8]]]}
+    saved = (cli.TRACER, cli.PROFILER, os.environ.get("CUDA_VISIBLE_DEVICES"))
+    with _fake_signatures(), tempfile.TemporaryDirectory() as d:
+        stages = os.path.join(d, "stages.py")
+        with open(stages, "w") as f:
+            f.write(FAKE_STAGES)
+        log = os.path.join(d, "measured.txt")
+        os.environ.update(DOOLY_TEST_ROOT=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."),
+                          DOOLY_TEST_OPS=json.dumps(ops), DOOLY_TEST_LOG=log, CUDA_VISIBLE_DEVICES="0")
+        cli.TRACER = cli.PROFILER = stages
+        try:
+            models = os.path.join(d, "models.txt")
+            with open(models, "w") as f:
+                f.write("org/oom\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = cli.main(["run-many", "--models-file", models, "--out", d])
+            text = out.getvalue()
+            assert rc == 0, text  # what was measured is written, and its collectives still run
+            assert sorted(open(log).read().split()[2::3]) == ["1", "2"], open(log).read()
+            summary = [line for line in text.splitlines() if line.strip().startswith("oom-tp1")]
+            assert summary and "ok  2 rows, 2 shapes not measured (out of GPU memory)" in summary[-1], text
+            assert "2 of its shapes were not measured: they ran out of GPU memory" in text, text
         finally:
             cli.TRACER, cli.PROFILER = saved[0], saved[1]
             if saved[2] is None:

@@ -48,6 +48,8 @@ import time
 ROOT = os.path.dirname(os.path.abspath(__file__))
 TRACER = os.path.join(ROOT, "run", "run-tracer.py")
 PROFILER = os.path.join(ROOT, "run", "run-profiler.py")
+# what the profiler logs for each shape it skipped because it ran out of GPU memory (profiler.py)
+OOM_SKIP = "[PROFILER] OOM for "
 SUITES = ["tracer_ops", "taint_parse", "signature_fields", "op_args", "triton_scope", "taint_config_cache",
           "moe_routing", "compile_wrapper", "subprocess_result", "dp_ep_emulation", "sp_moe_emulation",
           "comm_emulation", "profiles", "cli_run", "cpu_pin", "jit_boundary", "shape_reuse", "run_many", "token_budget", "gpu_gate"]
@@ -386,7 +388,9 @@ def _run(a, gpu):
     if rows is None:
         rows = sum(int(n) for n in re.findall(r"Wrote (\d+) results", text))
     unresolved = text.count("no working parent")
-    budget = re.search(r"engine started with max_num_batched_tokens=(\d+) \(default (\d+)\)", text)
+    budget = re.search(r"engine started with max_num_batched_tokens=(\d+) \(default (\d+)\); "
+                       r"steps of more than (\d+) new tokens", text)
+    oom = text.count(OOM_SKIP)
     comm = ""
     if a.profile_comm:
         skipped = re.findall(r"Calls recorded on (\d+)-rank groups are not profiled", text)
@@ -394,8 +398,13 @@ def _run(a, gpu):
                                                  or "none")
         comm += f" (skipped {'/'.join(skipped)}-rank groups)" if skipped else ""
     if budget:
-        comm += (f", token budget {budget.group(1)} of {budget.group(2)} (the GPU could not run more; steps of "
-                 f"more new tokens not measured)")
+        tokens, default, cap = (int(g) for g in budget.groups())
+        comm += (f", token budget {tokens} of {default}"
+                 + (" (the GPU could not run more; steps of more new tokens not measured)" if cap >= tokens else
+                    f", steps of more than {cap} new tokens not measured (its attention-style layers ran out of "
+                    f"GPU memory in larger ones)"))
+    if oom:
+        comm += f", {oom} shapes not measured: they ran out of GPU memory (`{OOM_SKIP}` in {log})"
     print(f"[dooly] profile exit {rc} in {time.time() - t0:.0f}s: "
           f"{rows} result rows, {unresolved} ops without a working parent{comm}", flush=True)
     kept = _keep_run_files(db, before, {"trace.log": os.path.join(out, "trace.log"), "profile.log": log,

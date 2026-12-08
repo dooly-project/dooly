@@ -440,6 +440,20 @@ at the default cap and with 65536 at `--gpu-memory-cap 0.975`. `--max-num-batche
 sets the budget yourself, e.g. to profile a deployment that chunks prefills at N tokens; it is used
 as given.
 
+An engine that starts with a budget can still run out of memory in its largest steps: vLLM's
+start-up pass runs attention-style layers without their metadata, and they then skip their core
+(FlashInfer attention returns zeros, Gated DeltaNet returns at once), so the memory a large step's
+attention needs was never set aside. With the 65536-token budget above, Qwen3.8-27B's Gated
+DeltaNet ran out of memory in every step above about 31K new tokens. So while planning, each op
+that needs its layer's metadata runs once in the engine at its largest step (with the most KV cache
+at that step), and when that does not fit, the largest of its steps that does is found by
+bisection: steps of more new tokens are then neither planned nor measured, for every op, as with a
+reduced budget. `plan.log` (`profile.log` for `dooly run`) says so (`[BUDGET] <op>: a step of N new tokens runs out of GPU
+memory ...`), the summary too (`steps of more than N new tokens not measured`), and the run's
+`token_budgets` keep the cap (`step_token_cap`). A shape that still runs out of memory while it is
+measured is skipped (`[PROFILER] OOM for ...` in `profile.log`), and the summary counts them
+(`N shapes not measured (out of GPU memory)`).
+
 ---
 
 ## Models that need a license accepted

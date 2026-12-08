@@ -429,6 +429,251 @@ def planned_shapes(module, callable_obj, module_caller, *, max_batch_size, limit
         return None
 
 
+@dataclasses.dataclass
+class ModuleCall:
+    """One entry of a module's sweep, ready to run (prepare_module_call)."""
+    run_fn: Callable
+    inputs: List[Any]
+    workload_params: Dict[str, Any]
+    activated_experts: Optional[int]
+
+
+def prepare_module_call(module, callable_obj, module_caller, w, workload_config) -> Optional[ModuleCall]:
+    """One entry of the sweep ``w`` (module_workloads) of an op that runs where the model is loaded
+    (``module_caller``, a VLLMLayerProfiler), ready to run: its inputs, and a ``run_fn`` that calls
+    the op on them in the forward context its layer needs (the layer's metadata for the entry's
+    batch). What Profiler._profile_single_module_for_model times and fitting_step_cap tries. None
+    when the entry is skipped: it makes no inputs, the layer's KV cache cannot hold its batch, or
+    the metadata of a layer that needs it could not be built."""
+    layer_name = w.layer_name
+    # _create_tensor_inputs_from_params accepts AttentionBatchConfig or Dict[str, int]
+    # and returns (inputs, workload_params)
+    inputs, workload_params = w.generator._create_tensor_inputs_from_params(workload_config)
+
+    # MoE 2-D grid carries activated_experts in the config dict; thread it
+    # into workload_params so it is stored and used to force routing.
+    activated_experts = (
+        workload_config.get('activated_experts')
+        if isinstance(workload_config, dict) else None
+    )
+    if activated_experts is not None:
+        workload_params['activated_experts'] = activated_experts
+    # EP grid: pairs routed to this rank's experts (None = all pairs)
+    local_pairs = (
+        workload_config.get('local_pairs')
+        if isinstance(workload_config, dict) else None
+    )
+    if local_pairs is not None:
+        workload_params['local_pairs'] = local_pairs
+
+    if not inputs:
+        # Invalid config, skip
+        return None
+
+    # Prepare inputs: wrap list args and separate keyword-only args
+    bound_layer = None if module.is_module else getattr(module, 'bound_layer', None)
+    args, kwargs = prepare_op_args(callable_obj, module.operation_name, inputs,
+                                   layer_name=bound_layer)
+
+    forward_context = None
+    slot_mapping_dict = None
+    num_tokens_for_context = None
+
+    # metadata only for a module that runs the layer (see
+    # resolver._try_dummy_run); one that borrows its name takes the
+    # empty-context branch and the step's token count
+    if (layer_name and isinstance(workload_config, AttentionBatchConfig)
+            and module_caller.needs_metadata(module, layer_name)):
+        batch_config = AttentionBatchConfig(
+            batch_size=workload_config.batch_size,
+            prefill_chunk_size=workload_config.prefill_chunk_size,
+            kv_cache_size=workload_config.kv_cache_size,
+            is_prefill=workload_config.is_prefill,
+        )
+        try:
+            result = module_caller.build_layer_metadata(layer_name, batch_config)
+            if result is None:
+                # Skip this config - exceeds available KV cache blocks
+                return None
+            layer_metadata, _, common_meta = result
+            forward_context = {layer_name: layer_metadata}
+
+            # slot_mapping for the KV-cache update: the layer's own
+            # batch, on its KV-cache group's blocks
+            if common_meta is not None:
+                slot_mapping_dict = {layer_name: common_meta.slot_mapping}
+                num_tokens_for_context = common_meta.num_actual_tokens
+        except Exception as e:
+            # Metadata build failed — fall back to an empty forward_context
+            # so vLLM's invariant holds (any module forward expects a
+            # context set). Matches resolver.py behaviour.
+            from doolyprof.profiler.comm_args import describe_exception
+            if module_caller.needs_metadata(module, layer_name):
+                # timing it without its metadata would time vLLM's
+                # no-op path (see resolver._try_dummy_run)
+                print(f"[PROFILER] ERROR: metadata build failed for {layer_name}, "
+                      f"skipping {batch_config}: {describe_exception(e)}")
+                return None
+            print(f"[PROFILER] Warning: Could not build metadata (ok for non-attention ops): {describe_exception(e)}")
+            forward_context = {layer_name: None}
+            slot_mapping_dict = None
+            num_tokens_for_context = None
+    elif layer_name:
+        # Registered layer with a non-AttentionBatchConfig sweep (e.g.
+        # MoE using the 1-D num_tokens dict path). Metadata isn't
+        # applicable, but the module still calls get_forward_context()
+        # internally and will raise without one. Provide an empty
+        # context so the kernel can dispatch.
+        forward_context = {layer_name: None}
+    elif bound_layer:
+        # An op given its layer by name finds the layer through the
+        # forward context (no metadata needed).
+        forward_context = {bound_layer: None}
+
+    if forward_context and num_tokens_for_context is None:
+        # The batch's token count (any workload kind, also when building
+        # attention metadata failed): under data parallelism the engine
+        # sizes the per-rank token counts (DP metadata) from it.
+        num_tokens_for_context = (workload_params or {}).get('num_tokens')
+        if num_tokens_for_context is not None:
+            num_tokens_for_context = num_tokens_for_context * step_token_ratio(module)
+
+    @torch.inference_mode()
+    def run_callable():
+        # Reconstruct kwargs from arg_name if present (for modules called with keyword args)
+        has_named = any(
+            getattr(pi, 'arg_name', None) is not None
+            for pi in module.inputs
+        )
+        if has_named and module.is_module:
+            # Re-split: positional inputs have no arg_name
+            positional_tensors = [
+                tensor for pi, tensor in zip(module.inputs, inputs)
+                if getattr(pi, 'arg_name', None) is None
+            ]
+            kwarg_tensors = {
+                pi.arg_name: tensor
+                for pi, tensor in zip(module.inputs, inputs)
+                if getattr(pi, 'arg_name', None) is not None
+            }
+            call_module_with_recorded_arguments(callable_obj, positional_tensors, kwarg_tensors)
+        else:
+            callable_obj(*args, **kwargs)
+
+    @torch.inference_mode()
+    def run_callable_with_context():
+        # Reconstruct kwargs from arg_name if present (for modules called with keyword args)
+        has_named = any(
+            getattr(pi, 'arg_name', None) is not None
+            for pi in module.inputs
+        )
+        if has_named and module.is_module:
+            # Re-split: positional inputs have no arg_name
+            positional_tensors = [
+                tensor for pi, tensor in zip(module.inputs, inputs)
+                if getattr(pi, 'arg_name', None) is None
+            ]
+            kwarg_tensors = {
+                pi.arg_name: tensor
+                for pi, tensor in zip(module.inputs, inputs)
+                if getattr(pi, 'arg_name', None) is not None
+            }
+            with set_current_vllm_config(module_caller.vllm_config):
+                with set_forward_context(
+                    forward_context,
+                    module_caller.vllm_config,
+                    virtual_engine=0,
+                    num_tokens=num_tokens_for_context,
+                    slot_mapping=slot_mapping_dict
+                ):
+                    call_module_with_recorded_arguments(callable_obj, positional_tensors, kwarg_tensors)
+        else:
+            with set_current_vllm_config(module_caller.vllm_config):
+                with set_forward_context(
+                    forward_context,
+                    module_caller.vllm_config,
+                    virtual_engine=0,
+                    num_tokens=num_tokens_for_context,
+                    slot_mapping=slot_mapping_dict
+                ):
+                    callable_obj(*args, **kwargs)
+
+    run_fn = run_callable_with_context if forward_context else run_callable
+    return ModuleCall(run_fn, inputs, workload_params, activated_experts)
+
+
+def _fits_in_memory(module, callable_obj, module_caller, w, config) -> bool:
+    """Whether one call of a sweep entry (prepare_module_call) runs without running out of GPU
+    memory. An entry that is skipped, or a call that fails otherwise, counts as fitting: the
+    profiler skips it, or reports its error, as it would have."""
+    call, fits = None, True
+    try:
+        call = prepare_module_call(module, callable_obj, module_caller, w, config)
+        if call is not None:
+            call.run_fn()
+            torch.cuda.synchronize()
+    except Exception as e:  # noqa: BLE001
+        if isinstance(e, torch.cuda.OutOfMemoryError) or "out of memory" in str(e).lower():
+            fits = False
+        else:
+            from doolyprof.profiler.comm_args import describe_exception
+            print(f"[BUDGET]   {module.module_name}: one call at {config} failed, not for lack of memory: {describe_exception(e)}")
+    call = None  # its tensors, before the cache is emptied (after the except block, whose error held them)
+    torch.cuda.empty_cache()
+    return fits
+
+
+def fitting_step_cap(resolved_ops, module_caller, *, max_batch_size, limit, test_counts, dtype, workload_mode,
+                     token_cap=None, log=print) -> Optional[int]:
+    """``token_cap`` (the cap on a step's new tokens, None: none), lowered to the largest step the
+    model's attention-style layers run in, in this engine.
+
+    The token budget is the largest one vLLM's start-up pass accepts (token_budget.py), and that
+    pass also sizes the KV cache, which takes the memory the pass did not use. But the pass runs
+    these layers without metadata, and then they skip their core (FlashInfer attention returns
+    zeros, Gated DeltaNet returns at once), so the memory the core of a large step needs was never
+    asked for: on one A100 80GB, Qwen3.8-27B (TP 1, 262144 tokens, budget 65536) ran out of memory
+    in every Gated DeltaNet step above about 31K new tokens, and the profiler skipped those steps.
+
+    So each op that needs its layer's metadata (an attention or Mamba-style layer, or a module
+    around one) runs once at the largest step it would be measured at, with the largest batch at
+    that step (most KV cache). When that runs out of memory, the largest of its steps that does not
+    is found by bisection, and the cap is lowered to it: steps of more new tokens are then neither
+    planned nor measured, for every op, as with a reduced budget."""
+    from doolyprof.profiler.token_budget import largest_fitting, step_tokens
+    cap = token_cap
+    for module, callable_obj in resolved_ops:
+        if callable_obj is None or not needs_model(module):
+            continue
+        try:
+            w = module_workloads(module, callable_obj, module_caller, max_batch_size=max_batch_size, limit=limit,
+                                 test_counts=test_counts, dtype=dtype, workload_mode=workload_mode)
+        except Exception:  # noqa: BLE001 -- planned_shapes says so, and the op is measured whole
+            continue
+        if not (w.layer_name and module_caller.needs_metadata(module, w.layer_name)):
+            continue
+        gid = module_caller.kv_cache_group_of(w.layer_name)
+        largest = {}  # step's new tokens: its largest entry (w.configs is largest first)
+        for c in within_budget(w.configs, cap):
+            if not isinstance(c, AttentionBatchConfig) or module_caller.fits_kv_cache(c, gid):
+                largest.setdefault(step_tokens(c), c)
+        steps = sorted(largest)
+        if not steps:
+            continue
+        best = largest_fitting(steps, lambda s: _fits_in_memory(module, callable_obj, module_caller, w, largest[s]))
+        if best == steps[-1]:
+            continue
+        if best is None:
+            log(f"[BUDGET] {module.module_name} runs out of GPU memory even at its smallest step "
+                f"({steps[0]} new tokens): not capped, its steps are tried when measured")
+            continue
+        log(f"[BUDGET] {module.module_name}: a step of {steps[steps.index(best) + 1]} new tokens runs out of GPU "
+            f"memory in this engine, one of {best} does not: steps of more than {best} new tokens are neither "
+            f"planned nor measured on this GPU and TP")
+        cap = best
+    return cap
+
+
 def _select_overload(op_packet, op_name: str, n_inputs: int, all_overloads: bool = False):
     """The overload of ``op_packet`` that ``op_name`` names, or the one whose
     positional-argument count best matches ``n_inputs``.
@@ -1173,7 +1418,6 @@ class Profiler:
                     )
 
                     # Use original inputs for shape tracking (not args which may have list wrapping)
-                    all_inputs = inputs
                     result = {
                         "signature_hash": sig_hash,
                         "signature_json": sig_json,  # for signatures table only
@@ -1184,7 +1428,7 @@ class Profiler:
                         "max_latency_ms": max(run_results),
                         "min_latency_ms": min(run_results),
                         "std_latency_ms": (sum((x - sum(run_results)/len(run_results))**2 for x in run_results) / len(run_results))**0.5,
-                        "input_shapes": [list(i.shape) if hasattr(i, "shape") else str(i) for i in all_inputs],
+                        "input_shapes": [list(i.shape) if hasattr(i, "shape") else str(i) for i in inputs],
                         "workload_params": workload_params,
                         "num_tokens": workload_params.get('num_tokens'),
                         "num_requests": workload_params.get('num_requests'),
@@ -1197,10 +1441,9 @@ class Profiler:
                         print(f"[PROFILER] OOM for {module.operation_name}, skipping...")
                     else:
                         print(f"[PROFILER] Error profiling {module.operation_name}: {__import__('doolyprof.profiler.comm_args', fromlist=['describe_exception']).describe_exception(e)}")
-                    torch.cuda.empty_cache()
-                    continue
 
-                del inputs, args, kwargs
+                # freed after an error too, once the error no longer holds them (as for modules)
+                del inputs, args, kwargs, run_callable
                 torch.cuda.empty_cache()
 
             pbar_workload_configs.close()
@@ -1228,8 +1471,7 @@ class Profiler:
                                  max_batch_size=self.max_batch_size, limit=limit,
                                  test_counts=self.attention_config["test_counts"], dtype=self.dtype,
                                  workload_mode=self.workload_mode)
-            generator, layer_name, owns_cache_layer, fused_moe = (
-                w.generator, w.layer_name, w.owns_cache_layer, w.fused_moe)
+            owns_cache_layer, fused_moe = w.owns_cache_layer, w.fused_moe
             # shape-aware reuse: only the shapes this run was given (shapes.assign_shapes), and no
             # step larger than a reduced engine budget (token_budget.py)
             workload_configs = within_budget(
@@ -1258,160 +1500,13 @@ class Profiler:
                         f"(tokens: {workload_config.get('num_tokens', '?')}, reqs: {workload_config.get('num_requests', '?')})"
                     )
 
-                # _create_tensor_inputs_from_params now accepts AttentionBatchConfig or Dict[str, int]
-                # and returns (inputs, workload_params)
-                inputs, workload_params = generator._create_tensor_inputs_from_params(workload_config)
-
-                # MoE 2-D grid carries activated_experts in the config dict; thread it
-                # into workload_params so it is stored and used to force routing below.
-                activated_experts = (
-                    workload_config.get('activated_experts')
-                    if isinstance(workload_config, dict) else None
-                )
-                if activated_experts is not None:
-                    workload_params['activated_experts'] = activated_experts
-                # EP grid: pairs routed to this rank's experts (None = all pairs)
-                local_pairs = (
-                    workload_config.get('local_pairs')
-                    if isinstance(workload_config, dict) else None
-                )
-                if local_pairs is not None:
-                    workload_params['local_pairs'] = local_pairs
-
-                if not inputs:
-                    # Invalid config, skip
+                call = prepare_module_call(module, callable_obj, self.module_caller, w, workload_config)
+                if call is None:
                     continue
+                run_fn, inputs, workload_params, activated_experts = (
+                    call.run_fn, call.inputs, call.workload_params, call.activated_experts)
 
-                # Prepare inputs: wrap list args and separate keyword-only args
-                bound_layer = None if module.is_module else getattr(module, 'bound_layer', None)
-                args, kwargs = prepare_op_args(callable_obj, module.operation_name, inputs,
-                                               layer_name=bound_layer)
-
-                forward_context = None
-                slot_mapping_dict = None
-                num_tokens_for_context = None
-
-                # metadata only for a module that runs the layer (see
-                # resolver._try_dummy_run); one that borrows its name takes the
-                # empty-context branch and the step's token count
-                if (layer_name and isinstance(workload_config, AttentionBatchConfig)
-                        and self.module_caller.needs_metadata(module, layer_name)):
-                    batch_config = AttentionBatchConfig(
-                        batch_size=workload_config.batch_size,
-                        prefill_chunk_size=workload_config.prefill_chunk_size,
-                        kv_cache_size=workload_config.kv_cache_size,
-                        is_prefill=workload_config.is_prefill,
-                    )
-                    try:
-                        result = self.module_caller.build_layer_metadata(layer_name, batch_config)
-                        if result is None:
-                            # Skip this config - exceeds available KV cache blocks
-                            continue
-                        layer_metadata, _, common_meta = result
-                        forward_context = {layer_name: layer_metadata}
-
-                        # slot_mapping for the KV-cache update: the layer's own
-                        # batch, on its KV-cache group's blocks
-                        if common_meta is not None:
-                            slot_mapping_dict = {layer_name: common_meta.slot_mapping}
-                            num_tokens_for_context = common_meta.num_actual_tokens
-                    except Exception as e:
-                        # Metadata build failed — fall back to an empty forward_context
-                        # so vLLM's invariant holds (any module forward expects a
-                        # context set). Matches resolver.py behaviour.
-                        from doolyprof.profiler.comm_args import describe_exception
-                        if self.module_caller.needs_metadata(module, layer_name):
-                            # timing it without its metadata would time vLLM's
-                            # no-op path (see resolver._try_dummy_run)
-                            print(f"[PROFILER] ERROR: metadata build failed for {layer_name}, "
-                                  f"skipping {batch_config}: {describe_exception(e)}")
-                            continue
-                        print(f"[PROFILER] Warning: Could not build metadata (ok for non-attention ops): {describe_exception(e)}")
-                        forward_context = {layer_name: None}
-                        slot_mapping_dict = None
-                        num_tokens_for_context = None
-                elif layer_name:
-                    # Registered layer with a non-AttentionBatchConfig sweep (e.g.
-                    # MoE using the 1-D num_tokens dict path). Metadata isn't
-                    # applicable, but the module still calls get_forward_context()
-                    # internally and will raise without one. Provide an empty
-                    # context so the kernel can dispatch.
-                    forward_context = {layer_name: None}
-                elif bound_layer:
-                    # An op given its layer by name finds the layer through the
-                    # forward context (no metadata needed).
-                    forward_context = {bound_layer: None}
-
-                if forward_context and num_tokens_for_context is None:
-                    # The batch's token count (any workload kind, also when building
-                    # attention metadata failed): under data parallelism the engine
-                    # sizes the per-rank token counts (DP metadata) from it.
-                    num_tokens_for_context = (workload_params or {}).get('num_tokens')
-                    if num_tokens_for_context is not None:
-                        num_tokens_for_context = num_tokens_for_context * step_token_ratio(module)
-
-                @torch.inference_mode()
-                def run_callable():
-                    # Reconstruct kwargs from arg_name if present (for modules called with keyword args)
-                    has_named = any(
-                        getattr(pi, 'arg_name', None) is not None
-                        for pi in module.inputs
-                    )
-                    if has_named and module.is_module:
-                        # Re-split: positional inputs have no arg_name
-                        positional_tensors = [
-                            tensor for pi, tensor in zip(module.inputs, inputs)
-                            if getattr(pi, 'arg_name', None) is None
-                        ]
-                        kwarg_tensors = {
-                            pi.arg_name: tensor
-                            for pi, tensor in zip(module.inputs, inputs)
-                            if getattr(pi, 'arg_name', None) is not None
-                        }
-                        call_module_with_recorded_arguments(callable_obj, positional_tensors, kwarg_tensors)
-                    else:
-                        callable_obj(*args, **kwargs)
-
-                @torch.inference_mode()
-                def run_callable_with_context():
-                    # Reconstruct kwargs from arg_name if present (for modules called with keyword args)
-                    has_named = any(
-                        getattr(pi, 'arg_name', None) is not None
-                        for pi in module.inputs
-                    )
-                    if has_named and module.is_module:
-                        # Re-split: positional inputs have no arg_name
-                        positional_tensors = [
-                            tensor for pi, tensor in zip(module.inputs, inputs)
-                            if getattr(pi, 'arg_name', None) is None
-                        ]
-                        kwarg_tensors = {
-                            pi.arg_name: tensor
-                            for pi, tensor in zip(module.inputs, inputs)
-                            if getattr(pi, 'arg_name', None) is not None
-                        }
-                        with set_current_vllm_config(self.module_caller.vllm_config):
-                            with set_forward_context(
-                                forward_context,
-                                self.module_caller.vllm_config,
-                                virtual_engine=0,
-                                num_tokens=num_tokens_for_context,
-                                slot_mapping=slot_mapping_dict
-                            ):
-                                call_module_with_recorded_arguments(callable_obj, positional_tensors, kwarg_tensors)
-                    else:
-                        with set_current_vllm_config(self.module_caller.vllm_config):
-                            with set_forward_context(
-                                forward_context,
-                                self.module_caller.vllm_config,
-                                virtual_engine=0,
-                                num_tokens=num_tokens_for_context,
-                                slot_mapping=slot_mapping_dict
-                            ):
-                                callable_obj(*args, **kwargs)
-
-                run_fn = run_callable_with_context if forward_context else run_callable
-
+                measured = False
                 try:
                     # Attention modules are timed eagerly, behind a gate that keeps the CPU's launch
                     # overhead out of the measurement (_profile_gated)
@@ -1450,7 +1545,6 @@ class Profiler:
                         )
 
                     # Use original inputs for shape tracking (before prepare_op_args wraps list args)
-                    all_inputs = inputs
                     result = {
                         "signature_hash": sig_hash,
                         "signature_json": sig_json,  # for signatures table only
@@ -1463,7 +1557,7 @@ class Profiler:
                         "min_latency_ms": min(run_results),
                         "std_latency_ms": (sum((x - sum(run_results)/len(run_results))**2 for x in run_results) / len(run_results))**0.5,
                         "input_shapes": [
-                            list(i.shape) if hasattr(i, "shape") else str(i) for i in all_inputs
+                            list(i.shape) if hasattr(i, "shape") else str(i) for i in inputs
                         ],
                         "workload_params": workload_params,
                         "num_tokens": workload_params.get('num_tokens'),
@@ -1472,20 +1566,21 @@ class Profiler:
                         "local_pairs": workload_params.get('local_pairs'),
                     }
                     results.append(result)
+                    measured = True
 
                 except (torch.cuda.OutOfMemoryError, RuntimeError) as e:
                     if "out of memory" in str(e).lower() or "CUDA" in str(e):
                         print(f"[PROFILER] OOM for {module.module_name} with config {workload_params}, skipping...")
                     else:
                         print(f"[PROFILER] Error for {module.module_name}: {e}")
-                    # Clean up and continue
-                    torch.cuda.empty_cache()
-                    continue
 
-                # Clean up after successful profiling
-                del inputs, args, kwargs
+                # This entry's tensors go before the next entry makes its own, after an error too: the
+                # cache used to be emptied inside the except block, while the error's traceback still
+                # held the call's tensors, and the inputs stayed alive while the next entry's were made
+                del call, run_fn, inputs
                 torch.cuda.empty_cache()
-                config_idx += 1
+                if measured:
+                    config_idx += 1
 
             pbar_workload_configs.close()
 

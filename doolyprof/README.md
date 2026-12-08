@@ -138,7 +138,7 @@ Options of `run`:
 | `--flash-attn-version N` | 2 | FlashAttention version of `FLASH_ATTN` (2 everywhere; 3 on Hopper such as H100 and H200; 4 on Hopper and B200-class Blackwell). Each version is a backend of its own in the results (`FLASH_ATTN-fa2`, `FLASH_ATTN-fa3`, ...). |
 | `--max-batch-size` | 2 | Largest number of requests to profile. |
 | `--max-seq-len` | 128 | Longest sequence to profile. |
-| `--max-num-batched-tokens N` | `--max-seq-len` | The profiling engine's budget of new tokens per step, used as given. By default it is `--max-seq-len`, halved until the engine starts when vLLM's start-up runs out of memory (long contexts); steps above a reduced budget are not measured, KV-cache sizes still go up to `--max-seq-len` ([Long contexts](../docker/README.md#long-contexts)). |
+| `--max-num-batched-tokens N` | `--max-seq-len` | The profiling engine's budget of new tokens per step, used as given. By default it is `--max-seq-len`, halved until the engine starts when vLLM's start-up runs out of memory (long contexts); steps above a reduced budget, or above the largest step the attention-style layers fit in, are not measured, KV-cache sizes still go up to `--max-seq-len` ([Long contexts](../docker/README.md#long-contexts)). |
 | `--dtype` | `bfloat16` | Model data type. |
 | `--gpu-memory-cap F` | | Fraction of GPU memory vLLM may use; raise it if the KV cache cannot hold the trace batch. |
 | `--profile-comm` | off | Also time the collectives on real groups of GPUs. |
