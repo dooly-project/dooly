@@ -207,6 +207,8 @@ It works in four stages, and says when each starts:
 3. **Measure and write.** The models with the most to measure go first, one per GPU. As soon as a
    model is measured, its results go into the database with its logs and trace (one model at a
    time), so a job stopped midway, e.g. a preempted cloud VM, keeps every model it finished.
+   A model with `--split N` is measured in N parts at once, each on a GPU of its own, and written
+   as one model once its last part is done ([below](#splitting-a-long-sweep)).
 4. **Collectives.** With `--profile-comm` on a line, once every model is measured, that model's
    collectives are measured on the first GPUs.
 
@@ -227,6 +229,29 @@ The run ends with a summary, one line per model. If a model fails, the others ar
 and written, and the script exits 1. Run the same command again to measure what the failed model,
 or a job stopped midway, left unmeasured: everything already written is reused. A model's results
 are written when its measuring ends, so one stopped midway is measured again from its start.
+
+### Splitting a long sweep
+
+At a long `--max-seq-len` one model's sweep can take a GPU a day or more: Qwen3.8-27B at 262144
+tokens is about 385,000 shapes, most of them attention at long KV caches. `--split N` on its line
+(or on the command line, for every line) measures it on N GPUs at once:
+
+```
+# dooly-out/models.txt
+Qwen/Qwen3.8-27B        --max-seq-len 262144 --gpu-memory-cap 0.975 --split 4
+```
+
+Its shapes are dealt into N parts, about 1/N of every operation's sweep each, largest first and
+back and forth, so each part gets as many of the slow long-KV shapes as of the fast ones. The plan
+prints how many shapes each part got (`--plan-only` too). The parts are handed to GPUs like models,
+the biggest first, each starting its own engine with the model's token budget, so each GPU needs
+the memory one unsplit run needs. Once the last part is measured, the parts' results are written
+together, as one model with one run, its `profile.log` holding each part's log in turn; the
+database is the same as an unsplit run's. Without `--gpus`, the script takes a free GPU per part
+(N for one model split N, however many are free), and waits until N are free; with `--gpus` or
+`--devices` naming fewer than N GPUs it stops at once. A part that fails is measured once more;
+if it fails again, the model is not written (its other parts' results stay in
+`results.partK.pkl`), and the same command measures it again.
 
 ---
 
@@ -363,8 +388,9 @@ and the locks are what keep runs off their GPUs. If none is free, it prints
   GPUs are free it waits for better ones; `DOOLY_ANY_LINK=1` takes them anyway.
 - `--devices 2,3` uses exactly those GPUs (numbers as `nvidia-smi` shows them), in that order.
   It waits while one of them is busy.
-- `run-many` takes one GPU per model in its file by default, or as many as are free when fewer
-  are (at least one), and takes them whatever their links unless a line has `--profile-comm`.
+- `run-many` takes one GPU per model in its file by default (per part, with `--split`), or as many
+  as are free when fewer are (at least one, and at least the largest `--split`: it waits for
+  them), and takes them whatever their links unless a line has `--profile-comm`.
 
 Inside the container the chosen GPUs are numbered 0, 1, ... in the order chosen.
 

@@ -163,7 +163,7 @@ python -m doolyprof.cli run-many --models-file models.txt --out runs/v1 --attent
 
 Each line is a model and, optionally, its own options of `run` (`--tp`, `--attention-backend`,
 `--flash-attn-version`, `--gpu-memory-cap`, `--max-seq-len`, `--max-num-batched-tokens`,
-`--profile-comm`, ...) and `--name`;
+`--profile-comm`, ...), `--name` and `--split`;
 the command line's options are every line's defaults. The four stages (trace and plan, plan,
 measure and write, collectives), the plan table and the output folders are described in
 [Profiling several models](../docker/README.md#profiling-several-models) of the Docker guide.
@@ -171,10 +171,11 @@ Options of `run-many` beyond those of the lines:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--models-file` | (required) | One run per line: `MODEL [run options] [--name NAME]`; `#` starts a comment. |
+| `--models-file` | (required) | One run per line: `MODEL [run options] [--name NAME] [--split N]`; `#` starts a comment. |
 | `--out` | (required) | A folder per run (named after the model, its parallelism and backend, or `--name`), and `profile.db`. |
 | `--db` | `OUT/profile.db` | Database to write to and reuse results from. |
-| `--gpus N` | a GPU per run | How many GPUs to use: the ones `CUDA_VISIBLE_DEVICES` names, else free ones (as many as are free when fewer are). |
+| `--gpus N` | a GPU per run (per part) | How many GPUs to use: the ones `CUDA_VISIBLE_DEVICES` names, else free ones (as many as are free when fewer are, but at least the largest `--split`). |
+| `--split N` | 1 | Measure each run's shapes in N parts at once, each on a GPU of its own, and write them as one run; a line's own `--split` wins. With fewer than N GPUs, nothing is run. |
 | `--plan-only` | off | Trace and plan, print the plan, and stop. |
 | `--overwrite` | off | Measure every shape again instead of reusing the database's. |
 
@@ -182,6 +183,15 @@ Only the coordinating process touches the database, one write at a time, so runs
 it: the database ends up as if the models had been profiled one after another with `run --db`.
 Each run is written as soon as it is measured, so a run that fails, or a job stopped midway, leaves
 only the shapes not yet written unmeasured; the same command again measures them.
+
+A model whose sweep takes one GPU many hours (a long `--max-seq-len`) can be measured on several:
+`--split N` deals its shapes into N parts, about 1/N of every operation's sweep each, its slow
+shapes as evenly as its fast ones; the parts are measured at once on N GPUs and, once the last one
+is done, written together as one run, as if one GPU had measured them. Without `--gpus`, run-many
+takes a free GPU per part (only N when only one run is split N, however many are free); with
+fewer than N GPUs free, it says which GPUs are busy and why, and runs nothing, since parts taking
+turns on fewer GPUs would be no faster than a smaller `--split`. A part that fails is measured
+once more; if it fails again the run is not written.
 
 ## Choosing GPUs
 
