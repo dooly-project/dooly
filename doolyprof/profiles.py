@@ -5,7 +5,8 @@
     │   ├── deployment.json      the deployment, and the runs that measured it (versions, options)
     │   ├── model.csv            its operations: file, name, signature, calls per forward pass
     │   ├── collectives.csv      its collectives: topology, group size, calls, how sizes scale
-    │   ├── <operation>-<signature prefix>.csv   latency of one operation per batch shape
+    │   ├── <operation>-<signature prefix>.csv   latency of one operation per batch shape; each row
+    │   │                        also names what it is (IDENTITY), so the files can be read pooled
     │   └── runs/<run_uid>/      files a run kept (dooly run: trace.log.gz, profile.log.gz,
     │                            trace.json.gz), for each run deployment.json lists that has some
     └── communication/<topology>/<engine>/
@@ -35,6 +36,11 @@ are. Rows written before devices and engines were recorded (doolyprof.profiler.d
 exported. Exporting a database, importing the tree into an empty one and exporting that gives
 the same files.
 
+Each row of an operation's file starts with the folder's model, device, engine, backend and
+deployment, and the operation's name and signature (IDENTITY). Import reads these from the
+folder and model.csv, not from the row, so files written before the columns were added still
+import; ``verify`` rejects them, since export writes the columns.
+
 ``verify_tree()`` (``dooly verify``) checks a tree the same way: it imports it into an empty
 database and requires the export to give back exactly its files.
 
@@ -56,7 +62,11 @@ BATCH = ["num_tokens", "num_requests", "is_context", "is_prefill", "kv_cache_siz
          "activated_experts", "local_pairs"]
 SHAPE = BATCH + ["num_tensor_parallel_workers"]
 STATS = ["mean_latency_ms", "median_latency_ms", "min_latency_ms", "max_latency_ms", "std_latency_ms"]
-RESULT_COLUMNS = SHAPE + STATS + ["input_shapes", "created_at", "run"]
+# What a row of an operation's file measures, written into every row so that the files can be read
+# together (e.g. by the Hugging Face dataset viewer) without their paths: the folder's names (see
+# the module docstring) and the operation's name and signature. Not read back by import.
+IDENTITY = ["model", "device", "engine", "backend", "deployment", "operation_name", "signature_hash"]
+RESULT_COLUMNS = IDENTITY + SHAPE + STATS + ["input_shapes", "created_at", "run"]
 MODEL_COLUMNS = ["file", "operation_name", "signature_hash", "count", "signature_json"]
 COLLECTIVE_COLUMNS = ["signature_hash", "operation_name", "topology", "group_size", "dim_param", "num_dims",
                       "count", "batch_param", "model_config_dim"]
@@ -176,9 +186,10 @@ def export_db(db_path, out_dir):
         if not labelled or pm["device"] is None or pm["engine"] is None:
             done["skipped_deployments"] += 1
             continue
-        folder = os.path.join(out_dir, "compute", pm["device"], pm["engine"], pm["backend_version"] or pm["backend"],
-                              *pm["model_name"].split("/"),
-                              deployment_name(pm["tp_degree"], pm["ep_degree"], pm["dtype"], pm["kv_cache_dtype"]))
+        backend = pm["backend_version"] or pm["backend"]
+        deployment = deployment_name(pm["tp_degree"], pm["ep_degree"], pm["dtype"], pm["kv_cache_dtype"])
+        folder = os.path.join(out_dir, "compute", pm["device"], pm["engine"], backend, *pm["model_name"].split("/"),
+                              deployment)
         os.makedirs(folder, exist_ok=True)
         ops = con.execute("""SELECT s.signature_hash, s.operation_name, s.signature_json, mo.count
                              FROM model_operations mo JOIN signatures s ON s.operation_id = mo.operation_id
@@ -199,12 +210,15 @@ def export_db(db_path, out_dir):
                     key).fetchone()[0] - len(rows)
             fname = f"{_name(op['operation_name'])}-{op['signature_hash'][:8]}.csv" if rows else ""
             if rows:
+                identity = {"model": pm["model_name"], "device": pm["device"], "engine": pm["engine"],
+                            "backend": backend, "deployment": deployment, "operation_name": op["operation_name"],
+                            "signature_hash": op["signature_hash"]}
                 out = []
                 for r in rows:
                     run = runs.get(r["run_id"])
                     if run is not None:
                         used_runs.add(r["run_id"])
-                    out.append({**{c: r[c] for c in SHAPE + STATS + ["input_shapes", "created_at"]},
+                    out.append({**identity, **{c: r[c] for c in SHAPE + STATS + ["input_shapes", "created_at"]},
                                 "run": run["run_uid"] if run is not None else None})
                 _write_csv(os.path.join(folder, fname), RESULT_COLUMNS, out)
                 files.add(fname)
