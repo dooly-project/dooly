@@ -295,8 +295,12 @@ HF_TOKEN_FILE=~/.hf-token.txt docker/gcp.sh all -- dense -- --flash-attn-version
 ```
 
 VMs are Spot by default (A3 High with fewer than 8 GPUs is Spot or Flex-start only), so the
-project needs Spot quota for the GPU, and a preempted VM loses its run. Every VM deletes itself
-after `MAX_RUN` (3h) whatever happens. Steps also run one at a time (`up`, `setup`, `run`,
+project needs Spot quota for the GPU, and a preempted VM stops its run. Every VM deletes itself
+after `MAX_RUN` (3h by default; it cannot be changed once the VM is up, so give long jobs more,
+e.g. `MAX_RUN=12h`). Its boot disk outlives it, so a preemption or `MAX_RUN` loses neither the
+results nor the downloads: the next `up` of the same VM boots from that disk again (in its zone),
+and `DELETE_DISK=1 docker/gcp.sh down` deletes it. `all` deletes the disk itself once it has
+fetched the results. Steps also run one at a time (`up`, `setup`, `run`,
 `exec -- COMMAND`, `fetch`, `ssh`, `down`), e.g. with `KEEP=1` to keep the VM, and
 `LOCAL_IMAGE=1` runs a thin image of your checkout's HEAD instead of the published one (to try a
 fix, as in [AGENTS.md](AGENTS.md#tested-gpus-and-what-to-do-on-others)). If gcloud stops

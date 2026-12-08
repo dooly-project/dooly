@@ -5,7 +5,8 @@
 # Steps (default: all):
 #   up      create the VM (MACHINE, Spot by default) from Google's Deep Learning VM image with
 #           driver 580, in the first zone that has the machine type, a subnet of NETWORK in its
-#           region, and capacity
+#           region, and capacity. If the boot disk of an earlier VM of the same name is left
+#           (see Disk below), the VM boots from it instead, in that disk's zone
 #   setup   on the VM: wait for the driver, add Docker and the NVIDIA Container Toolkit if the
 #           image lacks them, pull the DoolyProf image, copy docker/ and doolyprof/ of HEAD
 #           (committed files only); with LOCAL_IMAGE=1 also build a thin image of HEAD on top of it
@@ -14,8 +15,13 @@
 #           --gpus 2 run --model M --tp 2 --out /out/m --profile-comm`), detached; waits for it
 #   fetch   copy the VM's dooly-out/ and its logs to ./dooly-out/gcp/VM/
 #   ssh     open a shell on the VM
-#   down    delete the VM
-#   all     up, setup, run, fetch, down (down also on failure, unless KEEP=1)
+#   down    delete the VM; its boot disk stays unless DELETE_DISK=1 (also when the VM is gone)
+#   all     up, setup, run, fetch, down (down also on failure, unless KEEP=1); after a
+#           successful fetch, down deletes the disk too
+#
+# Disk: the boot disk (named like the VM) outlives the VM, so neither MAX_RUN nor a Spot preemption
+# deletes the results, the model cache or the pulled image with it. The next `up` of the same VM
+# name boots from it again; `DELETE_DISK=1 $0 down` deletes it. A kept disk costs storage until then.
 #
 # run and exec copy the Hugging Face token file to the VM first (stdin, mode 600, never printed)
 # and set HF_TOKEN_FILE there, and DOOLY_IMAGE=doolyprof:local with LOCAL_IMAGE=1. While they wait,
@@ -32,10 +38,15 @@
 #   GCP_ZONES      zones to try, in order (default: every zone that offers MACHINE, US first)
 #   NETWORK        VPC network (default "default"); zones whose region has no subnet are skipped
 #   PROVISIONING   SPOT (default), STANDARD (on demand) or FLEX_START
-#   MAX_RUN        the VM deletes itself after this long, whatever happens (default 3h)
+#   MAX_RUN        the VM deletes itself after this long, whatever happens (default 3h; its boot
+#                  disk stays). It cannot be changed once the VM is up: give long jobs more, e.g.
+#                  MAX_RUN=12h for a sweep to the model's maximum length. MAX_RUN=none: no limit
+#                  (not with FLEX_START): the VM runs and is billed until `down` or a Spot preemption
 #   VM             instance name (default dooly-MACHINE, so VMs of different machines can coexist)
 #   DISK_GB        boot disk size (default 200); DISK_TYPE (default pd-balanced, hyperdisk-balanced
-#                  on machine families that only take Hyperdisk: g4, a4, a3-ultragpu)
+#                  on machine families that only take Hyperdisk: g4, a4, a3-ultragpu). Ignored when
+#                  `up` reuses a kept disk
+#   DELETE_DISK=1  with `down`: delete the boot disk too
 #   LOCAL_IMAGE=1  build and use doolyprof:local from HEAD (to try a fix; never pushed)
 #   KEEP=1         with `all`: keep the VM at the end (delete it later with `down`)
 #
@@ -84,6 +95,10 @@ zone_of() {  # the zone the VM is in, or nothing; fails when gcloud itself keeps
   done
   return 1
 }
+disk_zones_of() {  # the zones of disks named like the VM (kept boot disks; disks are zonal), one per line
+  gcloud compute disks list --project "$PROJECT" --filter="name=$VM" \
+    --format='value(name,zone.basename())' 2>/dev/null | awk -v n="$VM" '$1 == n { print $2 }'
+}
 gssh() {  # gssh COMMAND: run COMMAND on the VM (stdin passes through)
   local zone; zone=$(zone_of) || die "$GCLOUD_FAILED"
   [ -n "$zone" ] || die "no VM $VM in project $PROJECT (preempted, or not up yet?)"
@@ -93,37 +108,57 @@ gssh() {  # gssh COMMAND: run COMMAND on the VM (stdin passes through)
 step_up() {
   local existing; existing=$(zone_of) || die "$GCLOUD_FAILED"
   if [ -n "$existing" ]; then log "already exists in $existing"; return; fi
-  local zones=${GCP_ZONES:-}
+  local zones=${GCP_ZONES:-} kept zone subnet tried=0
   if [ -z "$zones" ]; then
     zones=$(gcloud compute machine-types list --project "$PROJECT" --filter="name=$MACHINE" \
       --format='value(zone)' | sort | awk '/^us-/ { print; next } { rest = rest $0 "\n" } END { printf "%s", rest }' \
       | tr '\n' ' ')   # US zones first
     [ -n "$zones" ] || die "no zone offers machine type $MACHINE"
   fi
-  local prov=(--provisioning-model="$PROVISIONING" --max-run-duration="$MAX_RUN"
-              --instance-termination-action=DELETE)
+  local prov=(--provisioning-model="$PROVISIONING" --instance-termination-action=DELETE)
+  if [ "$MAX_RUN" = none ]; then
+    [ "$PROVISIONING" != FLEX_START ] || die "FLEX_START needs a MAX_RUN (at most 7d)"
+  else
+    prov+=(--max-run-duration="$MAX_RUN")
+  fi
   if [ "$PROVISIONING" = FLEX_START ]; then
     prov+=(--reservation-affinity=none --request-valid-for-duration=2h)
   fi
-  local tried=0 zone subnet
-  for zone in $zones; do
+  create_in() {  # create_in ZONE BOOT-ARGS...: 0 once the VM is up and answers SSH, 1 if it could not be created
+    local zone=$1; shift
     subnet=$(gcloud compute networks subnets list --project "$PROJECT" --network "$NETWORK" \
       --regions "${zone%-*}" --format='value(name)' 2>/dev/null | head -1)
-    [ -n "$subnet" ] || continue    # no subnet of NETWORK in that region
+    [ -n "$subnet" ] || return 1    # no subnet of NETWORK in that region
     tried=$((tried + 1))
     log "creating ($MACHINE, $PROVISIONING) in $zone"
     if gcloud compute instances create "$VM" --project "$PROJECT" --zone "$zone" \
-        --machine-type "$MACHINE" --maintenance-policy TERMINATE "${prov[@]}" \
-        --image-family "$IMAGE_FAMILY" --image-project deeplearning-platform-release \
-        --boot-disk-size "${DISK_GB}GB" --boot-disk-type "$DISK_TYPE" \
+        --machine-type "$MACHINE" --maintenance-policy TERMINATE "${prov[@]}" "$@" \
         --network-interface="nic-type=GVNIC,subnet=$subnet" \
         --metadata install-nvidia-driver=True; then
-      log "up in $zone; it deletes itself after $MAX_RUN"
+      if [ "$MAX_RUN" = none ]; then
+        log "up in $zone, with no time limit: it runs (and is billed) until $0 down, or a Spot preemption"
+      else
+        log "up in $zone; it deletes itself after $MAX_RUN, keeping its boot disk $VM"
+      fi
       log "waiting for SSH"
-      for _ in $(seq 30); do (gssh true) 2>/dev/null && return; sleep 10; done   # ( ): a die only fails this try
+      for _ in $(seq 30); do (gssh true) 2>/dev/null && return 0; sleep 10; done   # ( ): a die only fails this try
       die "VM is up but SSH does not answer; try: $0 ssh"
     fi
     log "no luck in $zone (capacity, quota or disk type; gcloud says why above)"
+    return 1
+  }
+  # an earlier VM's boot disk (results, model cache, image) first: the VM can only boot from it in its zone
+  kept=$(disk_zones_of | tr '\n' ' ')
+  for zone in $kept; do
+    log "booting from the kept disk $VM in $zone"
+    create_in "$zone" --disk="name=$VM,boot=yes,auto-delete=no" && return
+  done
+  [ -z "$kept" ] || log "no capacity where the kept disk is (${kept% }): a fresh disk elsewhere instead; the kept \
+one stays (storage is billed; DELETE_DISK=1 $0 down deletes every disk named $VM)"
+  for zone in $zones; do
+    case " $kept " in *" $zone "*) continue ;; esac   # a disk named $VM is there already
+    create_in "$zone" --image-family "$IMAGE_FAMILY" --image-project deeplearning-platform-release \
+      --boot-disk-size "${DISK_GB}GB" --boot-disk-type "$DISK_TYPE" --no-boot-disk-auto-delete && return
   done
   [ $tried -gt 0 ] || die "none of the zones that offer $MACHINE is in a region with a subnet of network $NETWORK"
   die "could not create $VM in any of its $tried zones (check the regional GPU quota for $PROVISIONING)"
@@ -198,7 +233,8 @@ start_detached() {  # start_detached NAME COMMAND: run COMMAND in ~/REMOTE on th
       continue
     fi
     fails=0
-    [ -n "$zone" ] || die "the VM is gone (Spot preemption or MAX_RUN reached); results are lost"
+    [ -n "$zone" ] || die "the VM is gone (Spot preemption or MAX_RUN reached); its boot disk $VM is kept: \
+$0 up boots a new VM from it, then $0 fetch"
     # an ssh hiccup skips this look; `|| true` inside $( ) would not catch gssh's die (it exits the subshell)
     line=$(gssh "tail -n 1 ~/$name.log; cat ~/$name.rc 2>/dev/null | sed 's/^/RC=/'" 2>/dev/null) || continue
     case $line in *RC=*) RC=${line##*RC=}; break ;; esac
@@ -214,15 +250,26 @@ step_fetch() {
   mkdir -p "$LOCAL_OUT"
   log "copying dooly-out/ and the logs to $LOCAL_OUT"
   gssh "cd ~ && tar -c --ignore-failed-read --transform 's,^$REMOTE/,,' $REMOTE/dooly-out *.log 2>/dev/null" | tar -x -C "$LOCAL_OUT" \
-    || log "could not fetch everything"
+    || { log "could not fetch everything"; return 1; }
   if [ -f "$LOCAL_OUT/run.log" ]; then sed -n '/=== summary/,$p' "$LOCAL_OUT/run.log"; fi
 }
 
 step_down() {
-  local zone; zone=$(zone_of) || die "$GCLOUD_FAILED; the VM may still be up (it deletes itself after $MAX_RUN): $0 down"
-  [ -n "$zone" ] || { log "no VM to delete"; return 0; }
-  log "deleting it in $zone"
-  gcloud compute instances delete "$VM" --project "$PROJECT" --zone "$zone" --quiet
+  local zone disk_zone; zone=$(zone_of) || die "$GCLOUD_FAILED; the VM may still be up (it deletes itself after $MAX_RUN): $0 down"
+  if [ -n "$zone" ]; then
+    log "deleting it in $zone"
+    gcloud compute instances delete "$VM" --project "$PROJECT" --zone "$zone" --quiet
+  else
+    log "no VM to delete"
+  fi
+  for disk_zone in $(disk_zones_of); do
+    if [ "${DELETE_DISK:-}" = 1 ]; then
+      log "deleting its boot disk $VM in $disk_zone"
+      gcloud compute disks delete "$VM" --project "$PROJECT" --zone "$disk_zone" --quiet
+    else
+      log "kept its boot disk $VM in $disk_zone (storage is billed): $0 up boots from it; DELETE_DISK=1 $0 down deletes it"
+    fi
+  done
 }
 
 finish_all() {  # `all` on exit, also after a failure: fetch, then delete the VM, through gcloud hiccups
@@ -234,7 +281,8 @@ finish_all() {  # `all` on exit, also after a failure: fetch, then delete the VM
   if [ "$zone" = FAILED ]; then
     log "gave up reaching gcloud: the VM may still be up (it deletes itself after $MAX_RUN); then: $0 fetch; $0 down"
   elif [ -n "$zone" ]; then
-    (step_fetch) || true                      # subshells: a die in them must not skip the delete
+    # subshells: a die in them must not skip the delete; the disk goes only once its results are here
+    if (step_fetch); then DELETE_DISK=1; fi
     (step_down) || log "could not delete the VM: $0 down"
   fi
   exit "$rc"
