@@ -30,6 +30,12 @@ BUSY_BYTES = 4 << 30  # a GPU with this much in use is busy (docker/dooly-docker
 BUSY_UTIL = 5         # a GPU this busy (%) in any utilization sample is running kernels: busy (the same)
 UTIL_SAMPLES, UTIL_INTERVAL = 3, 1.0  # samples a second apart: one can fall between a job's kernels
 GiB = 1 << 30
+# The collective engine (doolyprof/run/comm_profiler.py) first gets at most half of each GPU, so the sweep's own
+# tensors (up to CommProfilingConfig.max_size elements, gathered over the group) have the other half. A collective
+# worker (doolyprof/run/comm_worker.py) exits with ENGINE_DID_NOT_START when its engine did not start with that,
+# and run-profiler.py starts it again with the profiler's own cap (run_comm_profiler).
+COMM_MEMORY_CAP = 0.5
+ENGINE_DID_NOT_START = 3
 
 
 def _visible_nvml_indices(count):

@@ -216,8 +216,13 @@ def resolve_model(model, dtype, attention_backend, flash_attn_version, quantizat
     vlp.close()
     print(f"=== Resolution complete for {model.name} ({dtype}) ({attention_backend}) ===\n")
 
-def run_comm_profiler(models, dtype_str, tp_size, db_path, overwrite, profile_method="cuda_event", use_cuda_graph=True, comm_timing="isolated"):
-    """Run comm profiler via subprocess with clean environment (no fake TP)."""
+def run_comm_profiler(models, dtype_str, tp_size, db_path, overwrite, profile_method="cuda_event", use_cuda_graph=True, comm_timing="isolated",
+                      memory_cap=0.9):
+    """Run comm profiler via subprocess with clean environment (no fake TP). The worker's engine gets at
+    most COMM_MEMORY_CAP (utils/gpu_memory.py) of each GPU first; when it does not start with that (a model whose
+    weights per GPU do not fit, e.g. Mixtral-8x7B at TP 2 on 80 GB), the worker runs again, in a new
+    process, with memory_cap (--gpu-memory-cap, what the profiler's other engines get)."""
+    from doolyprof.profiler.utils.gpu_memory import COMM_MEMORY_CAP, ENGINE_DID_NOT_START
     import subprocess
     import pickle
     import tempfile
@@ -274,11 +279,15 @@ def run_comm_profiler(models, dtype_str, tp_size, db_path, overwrite, profile_me
         if profile_method not in ["kineto", "wall_clock"]:
             cmd.extend(['--comm-timing', comm_timing])
 
-        result = subprocess.run(
-            cmd,
-            env=clean_env,
-            check=False
-        )
+        # the kineto worker takes no --memory-cap: its engine keeps its own share, one attempt
+        caps = ([None] if profile_method in ["kineto", "wall_clock"] else
+                [min(COMM_MEMORY_CAP, memory_cap)] + ([memory_cap] if memory_cap > COMM_MEMORY_CAP else []))
+        for i, cap in enumerate(caps):
+            result = subprocess.run(cmd + ([] if cap is None else ["--memory-cap", str(cap)]), env=clean_env, check=False)
+            if result.returncode != ENGINE_DID_NOT_START or i == len(caps) - 1:
+                break
+            print(f"[COMM] the collective engine did not start with at most {cap:.2f} of each GPU: starting it "
+                  f"again with at most {caps[i + 1]:.2f}", flush=True)
 
         if result.returncode != 0:
             print(f"\n✗ Comm profiling failed with exit code {result.returncode}")
@@ -350,6 +359,7 @@ def _profile_comm(args, models):
             profile_method=args.profile_method,
             use_cuda_graph=not args.no_cuda_graph_comm,  # Default True unless disabled
             comm_timing=args.comm_timing,
+            memory_cap=args.gpu_memory_cap,
         )
 
 

@@ -12,7 +12,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 
-def comm_profiler_worker(model_name, collective_ops, dtype_str, tp_size, db_path, overwrite=False, profile_send_recv=False, comm_timing="isolated"):
+def comm_profiler_worker(model_name, collective_ops, dtype_str, tp_size, db_path, overwrite=False, profile_send_recv=False, comm_timing="isolated", memory_cap=None):
     """
     Worker function for comm profiling in spawned process.
     Runs with REAL TP (no fake TP patches).
@@ -60,7 +60,8 @@ def comm_profiler_worker(model_name, collective_ops, dtype_str, tp_size, db_path
     if warning:
         print(f"[WARN] {warning}")
     if comm_profiler.should_profile(tp_size, overwrite=overwrite, topology=topology) or profile_send_recv:
-        comm_profiler.profile(model_name, dtype_str, comm_config, tp_size, collective_backend, topology)
+        kw = {} if memory_cap is None else {"memory_cap": memory_cap}
+        comm_profiler.profile(model_name, dtype_str, comm_config, tp_size, collective_backend, topology, **kw)
         comm_profiler.save_to_db(overwrite=overwrite)
     else:
         print("[COMM] Skipping profiling - all operations already have data and overwrite=False")
@@ -80,11 +81,22 @@ if __name__ == '__main__':
     parser.add_argument('--comm-timing', choices=['isolated', 'amortized', 'graph'], default='isolated',
                         help="Collective timing mode: 'isolated' (default, per-call synced) or "
                              "'amortized' (back-to-back between two events, single sync).")
+    parser.add_argument('--memory-cap', type=float, default=None,
+                        help="the most of each GPU the collective engine may take (default: COMM_MEMORY_CAP in doolyprof/profiler/utils/gpu_memory.py)")
     args = parser.parse_args()
 
     # Load collective ops from pickle file
     with open(args.collective_ops_pkl, 'rb') as f:
         collective_ops = pickle.load(f)
 
-    # Run worker
-    comm_profiler_worker(args.model, collective_ops, args.dtype, args.tp_size, args.db_path, overwrite=args.overwrite, profile_send_recv=args.profile_send_recv, comm_timing=args.comm_timing)
+    # Run worker; an engine that did not start exits with ENGINE_DID_NOT_START (run-profiler.py tries again
+    # with more of the GPU)
+    from doolyprof.run.comm_profiler import EngineStartError
+    from doolyprof.profiler.utils.gpu_memory import ENGINE_DID_NOT_START
+    try:
+        comm_profiler_worker(args.model, collective_ops, args.dtype, args.tp_size, args.db_path, overwrite=args.overwrite,
+                             profile_send_recv=args.profile_send_recv, comm_timing=args.comm_timing,
+                             memory_cap=args.memory_cap)
+    except EngineStartError as e:
+        print(f"[COMM] {e}", flush=True)
+        sys.exit(ENGINE_DID_NOT_START)

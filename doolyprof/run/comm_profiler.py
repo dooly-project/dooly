@@ -13,10 +13,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
 
 from vllm import LLM
-from doolyprof.profiler.utils.gpu_memory import engine_memory_fraction
+from doolyprof.profiler.utils.gpu_memory import engine_memory_fraction, COMM_MEMORY_CAP
 from doolyprof.profiler.utils.topology import group_topology
 from doolyprof.profiler.utils import cpu_pin
 from vllm.distributed.parallel_state import get_tp_group
+
+
+class EngineStartError(RuntimeError):
+    """The collective engine did not start (e.g. the model's weights and KV cache do not fit in the
+    share of the GPUs it was given)."""
+
 
 # Dtype to bytes mapping
 DTYPE_TO_BYTES = {
@@ -607,21 +613,26 @@ class CommProfiler:
         config: CommProfilingConfig,
         tp_size: int,
         backend: str,
-        topology: str
+        topology: str,
+        memory_cap: float = COMM_MEMORY_CAP,
     ) -> List[Dict]:
         os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
-        llm = LLM(
-            model=model,
-            dtype=dtype,  # Model dtype for initialization
-            enforce_eager=True,
-            load_format="dummy",  # Fast initialization without loading real weights
-            # what is free on the TP GPUs now, at most 0.5 (utils/gpu_memory.py)
-            gpu_memory_utilization=engine_memory_fraction(cap=0.5, devices=tp_size, who="comm profiler"),
-            max_model_len=2048,  # Small model_len sufficient for comm profiling
-            tensor_parallel_size=tp_size,  # REAL tensor parallelism
-            language_model_only=True,  # the traced language model, no multimodal encoders
-            skip_tokenizer_init=True,  # collectives only, no text
-        )
+        try:
+            llm = LLM(
+                model=model,
+                dtype=dtype,  # Model dtype for initialization
+                enforce_eager=True,
+                load_format="dummy",  # Fast initialization without loading real weights
+                # what is free on the TP GPUs now, at most memory_cap (utils/gpu_memory.py)
+                gpu_memory_utilization=engine_memory_fraction(cap=memory_cap, devices=tp_size, who="comm profiler"),
+                max_model_len=2048,  # Small model_len sufficient for comm profiling
+                tensor_parallel_size=tp_size,  # REAL tensor parallelism
+                language_model_only=True,  # the traced language model, no multimodal encoders
+                skip_tokenizer_init=True,  # collectives only, no text
+            )
+        except Exception as e:  # noqa: BLE001 -- whatever stopped the engine, the caller decides
+            raise EngineStartError(f"the collective engine did not start with at most {memory_cap:.2f} of each "
+                                   f"GPU: {type(e).__name__}: {e}") from e
 
         print(f"\n=== Communication Profiling Sweep ===")
         print(f"Model: {model}")
