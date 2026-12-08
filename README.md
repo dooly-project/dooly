@@ -101,13 +101,11 @@ dooly/
 ## Citation
 
 ```bibtex
-@misc{kim2026doolyconfigurationagnosticredundancyawareprofiling,
+@inproceedings{kim2026dooly,
       title={Dooly: Configuration-Agnostic, Redundancy-Aware Profiling for LLM Inference Simulation},
       author={Joon Ha Kim and Geon-Woo Kim and Anoop Rachakonda and Daehyeok Kim},
+      booktitle={Advances in Neural Information Processing Systems (NeurIPS)},
       year={2026},
-      eprint={2605.07985},
-      archivePrefix={arXiv},
-      primaryClass={cs.DC},
       url={https://arxiv.org/abs/2605.07985},
 }
 ```
