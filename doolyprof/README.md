@@ -274,6 +274,11 @@ For example `compute/nvidia-rtx-pro-6000-blackwell-server-edition/vllm-0.33.0/FL
 - The backend folder names the version of what implements it (`FLASH_ATTN-fa2`,
   `FLASHINFER-0.7.2.post1`, `TRITON_ATTN-3.8.0`).
 - Each model folder is self-contained, so an operation two models share is in both.
+- Each row of an operation's file starts with what it measures: `model`, `device`, `engine`,
+  `backend`, `deployment` (the folder's names), `operation_name` and `signature_hash`. So the
+  files can be read together without their paths, e.g. by DoolyDB's dataset viewer. Import reads
+  these from the folder, so files written before these columns still import; `verify` rejects
+  them until they are exported again.
 - An operation is measured once per batch shape: a deployment of another tensor-parallel degree
   with the same operation (same shapes and kernels, e.g. RMSNorm over the full hidden size)
   reuses it, and `num_tensor_parallel_workers` records the degree of the run that measured it.
