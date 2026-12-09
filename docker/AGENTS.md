@@ -210,7 +210,15 @@ Check before uploading (stop and report on any failure; do not upload a folder y
    not have yet (in an empty DoolyDB, `Only in dooly-out/DoolyDB: compute`); with `--profile-comm`
    also the collective files of your topology under `communication/`. When X is above your
    deployment, `find dooly-out/DoolyDB/compute -name deployment.json` must list only yours besides
-   those of the base. A `Files ... differ` line for an existing deployment means stop.
+   those of the base. A `Files ... differ` line for an existing deployment is allowed only where
+   that deployment shares an operation with yours and you measured batch shapes of it that DoolyDB
+   lacked (one measurement per batch shape serves every deployment with the operation, e.g. a TP 2
+   run whose larger token budget reaches steps a TP 1 run could not): its operation CSVs only gain
+   rows, with every row of the base unchanged
+   (`comm -23 <(sort BASE_FILE) <(sort NEW_FILE)` prints nothing), and its `deployment.json` only
+   gains your run in `runs[]`. Any other change to an existing file means stop; so does a row of
+   the base that is gone or changed, which happens when DoolyDB gained rows after your `import`
+   (another pull request merged while you ran): rebuild on the current DoolyDB, below.
 2. **The folder names what you ran**: `compute/<gpu>/<engine>/<backend>/<org>/<model>/<deployment>/`,
    with `<gpu>` this GPU (`nvidia-smi` name), `<engine>` the image's vLLM version, `<backend>` your
    `--attention-backend` with the version of what implements it (`FLASH_ATTN-fa<N>` for the
@@ -235,10 +243,30 @@ Check before uploading (stop and report on any failure; do not upload a folder y
    The folder's rows add up to R from the run's summary when the database had none of these
    operations before.
 
+**If DoolyDB changed since your `import`** (a pull request merged while you ran), exporting your
+database onto a new download can replace the rows that pull request added, wherever you measured
+the same operation and batch shape: `import` never overwrites, so whichever database holds a row
+first keeps it. Put your results on top of the current DoolyDB instead, so DoolyDB's rows win and
+only yours that are new are added (as in
+[docs/how-to-contribute.md](../docs/how-to-contribute.md#if-verify-fails)):
+
+```bash
+rm -rf dooly-out/DoolyDB-base dooly-out/DoolyDB dooly-out/mine dooly-out/rebased.db   # the old downloads
+docker/dooly-docker.sh download-db /out/DoolyDB-base        # the current DoolyDB, to compare against
+docker/dooly-docker.sh download-db /out/DoolyDB             # the copy your results go into
+docker/dooly-docker.sh export --db /out/dooly.db --out /out/mine
+docker/dooly-docker.sh import /out/DoolyDB-base --db /out/rebased.db   # DoolyDB first
+docker/dooly-docker.sh import /out/mine --db /out/rebased.db           # then yours: only what is new
+docker/dooly-docker.sh export --db /out/rebased.db --out /out/DoolyDB
+```
+
+then check again from step 1.
+
 Check after uploading:
 
 6. `upload` printed `pull request #N`, the account you expected, `changes 0, removes 0` (unless
-   step 1 showed collective files) and only your folders after `+`.
+   step 1 showed collective files or existing files that only gained rows: then exactly those
+   after `~`) and only your folders after `+`.
 7. **The pull request holds exactly your folder**:
    `docker/dooly-docker.sh download-db /out/pr-N --revision refs/pr/N`, then
    `diff -rq --exclude=.cache dooly-out/DoolyDB dooly-out/pr-N` prints nothing, and

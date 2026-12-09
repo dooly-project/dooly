@@ -179,7 +179,10 @@ Then upload `DoolyDB-new` as a new pull request (step 7) and close the old one.
 ## For maintainers
 
 1. **Read Files changed**: a pull request should only add deployment folders (and rows to the
-   collective files of its topology), not edit other files.
+   collective files of its topology). It may also add rows to other deployments' operation files
+   (and its run to their `deployment.json`) where it measured batch shapes of an operation they
+   share that DoolyDB lacked, since one measurement per batch shape serves every deployment with
+   the operation; it should not change or remove a row that is there.
 2. **Verify its revision** (no GPU needed):
 
    ```bash
