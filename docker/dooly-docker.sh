@@ -188,6 +188,61 @@ if [ "${1:-}" = "check-update" ]; then
 fi
 image_update_check
 
+hub_platforms() {  # hub_platforms IMAGE: "os/arch ..." Docker Hub has for IMAGE, from its manifest (and
+  # a single-platform image's config: a few KB, not a pull). Prints nothing when it cannot tell.
+  command -v curl > /dev/null && command -v python3 > /dev/null || return 0
+  local ref=${1#docker.io/} repo tag last token
+  [[ $ref == *@* ]] && return 0
+  last=${ref##*/}
+  if [[ $last == *:* ]]; then tag=${last##*:}; repo=${ref%:*}; else tag=latest; repo=$ref; fi
+  if [[ $repo == */* ]]; then
+    case ${repo%%/*} in *.*|*:*|localhost) return 0 ;; esac
+  else
+    repo=library/$repo
+  fi
+  token=$(curl -fsS --max-time 4 "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$repo:pull" \
+            2> /dev/null | sed -n 's/.*"token" *: *"\([^"]*\)".*/\1/p')
+  [ -n "$token" ] || return 0
+  python3 - "$repo" "$tag" "$token" "$MANIFESTS" <<'EOF' 2> /dev/null
+import json, subprocess, sys
+repo, ref, token, manifests = sys.argv[1:]
+def get(path, accept=manifests):
+    out = subprocess.run(["curl", "-fsSL", "--max-time", "6", "-H", "Authorization: Bearer " + token,
+                          "-H", "Accept: " + accept, f"https://registry-1.docker.io/v2/{repo}/{path}"],
+                         capture_output=True, check=True).stdout
+    return json.loads(out)
+m = get("manifests/" + ref)
+if "manifests" in m:  # one image per platform (attestations are "unknown/unknown")
+    print(" ".join(f"{e['platform']['os']}/{e['platform']['architecture']}" for e in m["manifests"]
+                   if e.get("platform", {}).get("os", "unknown") != "unknown"))
+else:
+    config = get("blobs/" + m["config"]["digest"], accept="*/*")
+    print(f"{config.get('os')}/{config.get('architecture')}")
+EOF
+}
+
+# An image for another CPU architecture cannot run here: on an arm64 machine (GB200, GH200) Docker
+# pulls the 8 GB amd64 image anyway and every container then fails with "exec format error", which
+# example.sh reported as a failed download. Say so before anything runs, with how to build one: from
+# the copy on this machine, or, before the first pull, from what Docker Hub has.
+host_arch=""
+if info=$($DOCKER info --format '{{.OSType}}/{{.Architecture}}' 2> /dev/null); then
+  case $info in linux/x86_64) host_arch=linux/amd64 ;; linux/aarch64) host_arch=linux/arm64 ;; esac
+fi
+if [ -n "$host_arch" ]; then
+  if ! image_arch=$($DOCKER image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE" 2> /dev/null); then
+    image_arch=$(hub_platforms "$IMAGE")
+  fi
+  if [ -n "$image_arch" ] && [[ " $image_arch " != *" $host_arch "* ]]; then
+    echo "[dooly-docker] $IMAGE is built for $image_arch and this machine is $host_arch: its containers cannot run here." >&2
+    echo "  Build the image on this machine, from the root of this repository (docker/README.md, Updating, and" >&2
+    echo "  building the image yourself):" >&2
+    echo "  $DOCKER build -f docker/Dockerfile --build-arg DOOLY_REVISION=\$(git rev-parse HEAD) -t doolyprof:local ." >&2
+    echo "  export DOOLY_IMAGE=doolyprof:local" >&2
+    exit 2
+  fi
+fi
+
 if [ "${1:-}" = "download" ]; then  # model config and tokenizer files into $HF; needs no GPU
   shift
   [ $# -gt 0 ] || { echo "usage: dooly-docker.sh download MODEL [MODEL ...]" >&2; exit 2; }
