@@ -449,7 +449,13 @@ for name in $(compgen -e); do
   esac
 done
 
+# GB200, GB300: vLLM's FlashInfer all-reduce, which it serves tensor parallelism with there, keeps
+# its workspace in fabric memory, and that needs an IMEX channel. Without one in the container the
+# workspace fails (CUDA_ERROR_NOT_PERMITTED) and all-reduces are timed on other backends; so the
+# container gets the host's channels that this user may open. Hosts without any run as before.
+imex=()
+for c in /dev/nvidia-caps-imex-channels/channel*; do [ -c "$c" ] && [ -r "$c" ] && [ -w "$c" ] && imex+=(--device "$c"); done
 $DOCKER run --rm --gpus "\"device=$devices\"" --ipc=host --ulimit memlock=-1 --ulimit stack=67108864 \
-  --user "$(id -u):$(id -g)" -e HOME=/cache -e HF_HOME=/hf ${envs[@]+"${envs[@]}"} \
+  ${imex[@]+"${imex[@]}"} --user "$(id -u):$(id -g)" -e HOME=/cache -e HF_HOME=/hf ${envs[@]+"${envs[@]}"} \
   -v "$HF":/hf -v "$OUT":/out -v "$CACHE":/cache \
   "$IMAGE" "$@"

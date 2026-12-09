@@ -136,6 +136,30 @@ def _time_collective(op_fn, warmup_iters: int, measure_iters: int,
     return float(np.median(latencies))
 
 
+FI_AR_UNAVAILABLE = "FlashInfer all-reduce could not set up its workspace"
+
+
+def _flashinfer_all_reduce_unavailable(comm):
+    """A warning when vLLM chose FlashInfer's all-reduce for this group (it does where it can serve
+    with it: compute capability 9.x and 10.x at the group sizes it supports) but could not create its
+    workspace, which it does at the first eligible all_reduce; else None.
+
+    vLLM then turns it off for the group and sends those all-reduces to the next backend in its
+    order (custom all-reduce, symmetric memory, NCCL), so they were timed there, not on what vLLM
+    serves with where the workspace can be made. On a GB200 the workspace is fabric memory, which
+    needs an IMEX channel (/dev/nvidia-caps-imex-channels/) in the container: without one vLLM logs
+    CUDA_ERROR_NOT_PERMITTED, and 1-8 MiB all-reduces were timed 2x slower than FlashInfer's.
+
+    Where FlashInfer's all-reduce is not supported (another GPU, group size or platform) vLLM still
+    makes the communicator, disabled from the start and without a max_workspace_size: no warning."""
+    fi = getattr(comm, "fi_ar_comm", None)
+    if fi is None or not getattr(fi, "disabled", False) or getattr(fi, "max_workspace_size", None) is None:
+        return None
+    return (f"{FI_AR_UNAVAILABLE} on this machine (see vLLM's FlashInfer warnings above), so the "
+            f"all_reduce sizes vLLM sends to it were timed on its next backends instead. On a GB200 or "
+            f"GB300 the container needs an IMEX channel (/dev/nvidia-caps-imex-channels/) for it.")
+
+
 def _release_sweep_buffers():
     """Give the GPU back the memory the last sweep size cached (outside any timed region).
 
@@ -426,6 +450,9 @@ def _profile_on_worker(
             plan_info[key], sizes, comm, tp_rank, tp_world_size, dtype, device,
             warmup_iters, measure_iters, comm_timing, tp_size, backend, topology, dtype_str,
             group=tp_group))
+    warn = _flashinfer_all_reduce_unavailable(comm)
+    if warn:
+        print(f"[WARN] rank {tp_rank}: {warn}", flush=True)
 
     # Profile send/recv (pipeline-parallel stage boundary), through vLLM's group
     # coordinator -- same path as all_reduce above, identical to what PP pays.

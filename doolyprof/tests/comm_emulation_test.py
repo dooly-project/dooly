@@ -96,6 +96,20 @@ def main():
     ]
 
     failures = []
+
+    # comm_profiler's warning on vLLM's FlashInfer all-reduce (vLLM 0.33): where it is not supported
+    # (A100, RTX PRO 6000, any 1-rank group) the communicator starts disabled, without a
+    # max_workspace_size, and that is no warning; one disabled after its workspace failed (GB200
+    # without an IMEX channel: CUDA_ERROR_NOT_PERMITTED) has one, and is
+    import types
+    from doolyprof.run.comm_profiler import _flashinfer_all_reduce_unavailable as fi_off
+    ns = types.SimpleNamespace
+    for comm, want in ((ns(), False), (ns(fi_ar_comm=None), False),
+                       (ns(fi_ar_comm=ns(disabled=True)), False),
+                       (ns(fi_ar_comm=ns(disabled=False, max_workspace_size=64 << 20)), False),
+                       (ns(fi_ar_comm=ns(disabled=True, max_workspace_size=64 << 20)), True)):
+        if bool(fi_off(comm)) != want:
+            failures.append(f"FlashInfer all-reduce warning for {comm}: {fi_off(comm)!r}")
     trace = os.environ.get("DOOLY_COMM_TRACE_OUT") or tempfile.NamedTemporaryFile(suffix=".json", delete=False).name
     from torch.profiler import profile, ProfilerActivity
     with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
