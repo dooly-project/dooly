@@ -249,6 +249,31 @@ def step_token_ratio(module) -> int:
     return max(1, int(round(max(step) / min(own))))
 
 
+def results_checkpoint_append(path, results):
+    """Append results (an operation's, or part of a running sweep's) to a checkpoint file (a stream of pickles), on disk before
+    returning: a process or VM that dies after this keeps them."""
+    import pickle
+    with open(path, "ab") as f:
+        pickle.dump(list(results), f)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def results_checkpoint_read(path):
+    """Every result in a checkpoint file; a last record cut short by a crash is dropped."""
+    import pickle
+    out = []
+    with open(path, "rb") as f:
+        while True:
+            try:
+                out.extend(pickle.load(f))
+            except EOFError:
+                break
+            except (pickle.UnpicklingError, ValueError, AttributeError, IndexError):
+                break  # torn final record
+    return out
+
+
 def engine_batch_limits(taint_registry, max_batch_size, max_model_len):
     """``(max_num_batched_tokens, max_num_seqs)`` for a profiling engine: the
     limits the traced engine ran with (the registry's MAX_NUM_TOKS /
@@ -833,6 +858,13 @@ class Profiler:
         self.module_caller = None
         self.output_path = output_path
         self.db_path = db_path
+        # run-many's measuring stage has no database: each operation's results go here instead
+        # (results_checkpoint_append), so a stopped job keeps them (run_many.py salvages them)
+        self.checkpoint_path = None
+        # an operation's sweep is also saved every this many seconds while it runs (_save_progress)
+        self.save_every_s = float(os.environ.get("DOOLY_SAVE_EVERY_S", "300"))
+        self._op_saved = 0
+        self._op_saved_t = time.monotonic()
         self.world_config = world_config
         self.tp_config = world_config.get("tp", 1)
         # Expert-parallel degree of the profiled rank (1 = experts TP-sharded)
@@ -1101,8 +1133,10 @@ class Profiler:
         results, attention_results, attention_kernel_infos = self._profile_models(models_to_profile)
     
         if self.db_path:
+            # results are already in the database: each operation's rows are written as soon as
+            # its sweep finishes, and a running sweep's every save_every_s seconds (_save_progress),
+            # so a run that dies keeps what it measured and a rerun with the same --db reuses it
             self.write_to_models_db(models_to_profile)
-            self.write_to_results_db(results)
         else:
             self.write_csv(results, attention_results, attention_kernel_infos)
 
@@ -1239,6 +1273,7 @@ class Profiler:
             )
 
             if module_results:
+                self._save_op_results(module_results[self._op_saved:])
                 all_results.extend(module_results)
                 tqdm.write(f"  Profiled {len(module_results)} configs in {_wall_s:.2f}s")
 
@@ -1332,6 +1367,7 @@ class Profiler:
             )
 
             if module_results:
+                self._save_op_results(module_results[self._op_saved:])
                 all_results.extend(module_results)
                 tqdm.write(f"  Profiled {len(module_results)} configs in {_wall_s:.2f}s")
 
@@ -1364,6 +1400,7 @@ class Profiler:
                 getattr(model, 'token_cap', None))
 
             results = []
+            self._op_saved, self._op_saved_t = 0, time.monotonic()
             pbar_workload_configs = tqdm(
                 workload_configs,
                 desc=f"  Configs for {module.operation_name[:30]}",
@@ -1435,6 +1472,7 @@ class Profiler:
                         "num_tensor_parallel_workers": self.tp_config,
                     }
                     results.append(result)
+                    self._save_progress(module, results)
 
                 except (torch.cuda.OutOfMemoryError, RuntimeError) as e:
                     if "out of memory" in str(e).lower():
@@ -1479,6 +1517,7 @@ class Profiler:
                 getattr(model, 'token_cap', None))
 
             results = []
+            self._op_saved, self._op_saved_t = 0, time.monotonic()
             config_idx = 0
             pbar_workload_configs = tqdm(
                 workload_configs,
@@ -1567,6 +1606,7 @@ class Profiler:
                     }
                     results.append(result)
                     measured = True
+                    self._save_progress(module, results)
 
                 except (torch.cuda.OutOfMemoryError, RuntimeError) as e:
                     if "out of memory" in str(e).lower() or "CUDA" in str(e):
@@ -1879,6 +1919,42 @@ class Profiler:
             raise
         finally:
             conn.close()
+
+    def _save_progress(self, module, results: List[Dict[str, Any]]) -> None:
+        """Save the results of the running sweep measured since the last save, at most every
+        save_every_s seconds; the caller saves the rest (results[self._op_saved:]) when the
+        sweep ends.
+
+        One attention sweep at a long --max-seq-len runs for many hours; saving only when it
+        ends loses all of it when the process or the machine dies. A partly saved operation is
+        resumed at the shapes it lacks (shapes.assign_shapes) only if its sweep's shapes are
+        known (planned_shapes); otherwise reuse would take the saved part for the whole
+        operation, so such an operation is saved only when its sweep ends."""
+        if getattr(module, "planned_shapes", None) is None:
+            return
+        if time.monotonic() - self._op_saved_t < self.save_every_s:
+            return
+        new = results[self._op_saved:]
+        if new:
+            self._save_op_results(new)
+            self._op_saved = len(results)
+            tqdm.write(f"  [PROFILER] saved {len(results)} results of {module.operation_name} so far")
+        self._op_saved_t = time.monotonic()
+
+    def _save_op_results(self, results: List[Dict[str, Any]]) -> None:
+        """Commit results to the database now, not at the end of the run: each operation's when
+        its sweep ends, and a running sweep's every save_every_s seconds (_save_progress).
+
+        Long sweeps (hours at a large --max-seq-len) otherwise lose everything when the process
+        or the machine dies. Runs in the raw-op and the vLLM-module subprocesses, one after the
+        other (each gets a copy of this profiler, checkpoint_path included). Without a database (run-many's measuring stage) they are appended to
+        checkpoint_path instead."""
+        if not results:
+            return
+        if self.db_path:
+            self.write_to_results_db(results)
+        elif self.checkpoint_path:
+            results_checkpoint_append(self.checkpoint_path, results)
 
     def write_to_results_db(self, results: List[Dict[str, Any]]) -> None:
         """Write profiling results to SQLite database."""

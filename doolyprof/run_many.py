@@ -41,7 +41,8 @@ Only the coordinator (stages 2, 3's writes and 4) touches the database, one writ
 the runs never race on it, and the database ends up as if the runs had been profiled one after
 another with ``dooly run --db``. What a run measured is in the database as soon as it is done: a
 run that fails, or a job stopped midway (a preempted cloud VM), leaves only the shapes not yet
-written unmeasured; run the same command again to measure them (what was written is reused).
+written unmeasured; run the same command again to measure them (what was written is reused). What a
+stopped run had measured is saved in its folder as it goes (PARTIAL) and written first (_salvage).
 """
 import argparse
 import glob
@@ -78,6 +79,12 @@ RUN_DESTS = [flag[2:].replace("-", "_") for flag, _ in RUN_OPTIONS]
 # What the stages hand each other, in a run's folder (PART_FILES: those of a split run's parts)
 STAGE_FILES = ("plan.pkl", "plan.pkl.resolved", "plan-in.pkl", "results.pkl")
 PART_FILES = ("plan-in.part*.pkl", "results.part*.pkl", "profile.part*.log")
+# Stage 3's measurements so far, saved by run-profiler.py while it measures (next to its results file:
+# results.pkl.partial, or results.partK.pkl.partial for a part): each operation's as its sweep ends,
+# and a running sweep's every DOOLY_SAVE_EVERY_S seconds (profiler.results_checkpoint_append). A
+# rerun writes them, and the results file of every part that finished, before it plans (_salvage).
+PARTIAL = ".partial"
+SAVED_RESULTS = re.compile(r"results(\.part\d+)?\.pkl(\.partial)?")
 
 
 def _add_run_options(p):
@@ -399,6 +406,60 @@ def _write(r, gpu, db):
     return True
 
 
+def _saved_results(r):
+    """What a stopped job left in run ``r``'s folder of what it measured: the checkpoints of the run
+    or of its parts (PARTIAL), and the results files of parts that finished (a run written into the
+    database has none of them left). Names, sorted."""
+    if not os.path.isdir(r.out):
+        return []
+    return sorted(n for n in os.listdir(r.out)
+                  if SAVED_RESULTS.fullmatch(n) and n != "results.pkl")
+
+
+def _salvage(r, gpu, db):
+    """What a stopped or failed job measured for run ``r`` and did not write goes into the database
+    now, as a run of its own, before stage 1 replaces the files it needs (its plan, plan-in and
+    trace); the next plan then leaves those shapes out. That is the run's checkpoint, or for a run
+    measured in parts (--split) each part's results file if the part finished, else its checkpoint.
+    True when there was nothing to write or it was written."""
+    from doolyprof.profiler.profiler import results_checkpoint_read
+    names = _saved_results(r)
+    if not names:
+        return True
+    results = []
+    for n in names:
+        if not n.endswith(PARTIAL):
+            results += _load(r.path(n))["results"]
+        elif n.removesuffix(PARTIAL) not in names:  # else that part finished: its results file has them all
+            results += results_checkpoint_read(r.path(n))
+    traces = sorted((os.path.join(r.path("trace"), f) for f in os.listdir(r.path("trace")) if f.endswith(".json"))
+                    if os.path.isdir(r.path("trace")) else [], key=os.path.getmtime)
+    if not results or not traces or not all(os.path.exists(r.path(f)) for f in ("plan.pkl", "plan-in.pkl")):
+        print(f"[dooly] {r.name}: a stopped job left {len(results)} measured result(s) that cannot be written "
+              f"(its plan or trace is gone); they are measured again", flush=True)
+        for n in names:
+            os.remove(r.path(n))
+        return True
+    r.trace = traces[-1]
+    _dump(r.path("results.pkl"), {"results": results, "stack": _load(r.path("plan.pkl"))["stack"]})
+    logs = sorted(glob.glob(r.path("profile.part*.log")))
+    if logs:  # a split run's parts: their logs as the run's profile.log, as _merge_parts does
+        with open(r.path("profile.log"), "w") as out:
+            for log in logs:
+                out.write(f"===== {os.path.basename(log)} =====\n")
+                with open(log, errors="replace") as f:
+                    shutil.copyfileobj(f, out)
+                out.write("\n")
+    print(f"[dooly] {r.name}: writing the {len(results)} result(s) a stopped job measured", flush=True)
+    ok = _write(r, gpu, db)
+    if ok:
+        for n in names:
+            os.remove(r.path(n))
+        os.remove(r.path("results.pkl"))
+    r.status, r.rows, r.run_uid = "pending", None, None  # this job's own run comes next
+    return ok
+
+
 def _collectives(r, gpus, db):
     """Stage 4 for one run: its collectives on real groups of the first GPUs, recorded with its
     run (run-profiler.py --write-results of no results, with the run's own record)."""
@@ -569,6 +630,10 @@ def _run_many(a, runs, gpus, db):
         print(note, flush=True)
     t_start = time.time()
     print(f"[dooly] {len(runs)} run(s) on GPU(s) {','.join(gpus)} into {db}", flush=True)
+    for r in runs:  # a stopped job's measurements first, so this plan does not measure them again
+        if not _salvage(r, gpus[0], db):
+            print(f"[dooly] {r.name}: could not write what a stopped job measured (see {r.path('write.log')}); "
+                  f"it is kept for the next try", flush=True)
 
     print("[dooly] stage 1: trace and plan", flush=True)
     planned = _with_retry(gpus, runs, _trace_and_plan, "trace and plan")
@@ -637,6 +702,9 @@ def _run_many(a, runs, gpus, db):
             if part.count > 1:
                 _merge_parts(r, parts[r.name])
             good = _write(r, gpu, db)
+            if good and part.count > 1:
+                for p in parts[r.name]:  # in the database now: a rerun must not write them again (_salvage)
+                    os.remove(p.results)
         except Exception as e:  # noqa: BLE001 -- a part's results that cannot be read, parts of different GPUs
             good = r.fail(f"writing failed: {type(e).__name__}: {e}")
         if not good:

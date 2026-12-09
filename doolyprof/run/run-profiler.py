@@ -521,8 +521,14 @@ def main() -> None:
     if args.results_out:
         # run-many's profiling stage: measure, and leave the writing to its coordinator
         profiler = _profiler(args, dtype, stack, profile_output, None)
+        # each finished operation is appended here at once, and a running sweep every few minutes;
+        # run-many writes what a stopped job left into the database before its next plan
+        # (run_many.py _salvage)
+        profiler.checkpoint_path = args.results_out + ".partial"
         results, _, _ = profiler._profile_models(models)
         _dump(args.results_out, {"results": results, "stack": stack})
+        if os.path.exists(profiler.checkpoint_path):
+            os.remove(profiler.checkpoint_path)  # results_out has them all
         print(f"[RUNNER] Wrote {len(results)} results to {args.results_out}")
         print(f"Profiling completed in {time.perf_counter() - start_time:.2f}s")
         return
