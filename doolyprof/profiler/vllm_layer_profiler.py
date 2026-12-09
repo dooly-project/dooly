@@ -475,13 +475,12 @@ class VLLMLayerProfiler:
         # Clear any previous state
         bt.clear()
 
-        # Use random block IDs to simulate real vLLM behavior
-        # Ensure block IDs are within valid range [0, max_num_blocks)
-        for seq_idx in range(batch_size):
-            random_block_ids = self._rng.integers(
-                low=0, high=max_num_blocks, size=blocks_per_seq,
-            ).tolist()
-            bt.add_row(random_block_ids, row_idx=seq_idx)
+        # Independent requests own distinct writable blocks. Sampling with
+        # replacement aliases token positions and races the KV-cache writes.
+        from doolyprof.profiler.utils.kv_blocks import allocate_block_rows
+        block_rows = allocate_block_rows(self._rng, max_num_blocks, batch_size, blocks_per_seq)
+        for seq_idx, block_ids in enumerate(block_rows):
+            bt.add_row(block_ids, row_idx=seq_idx)
 
         start_pos = kv_cache_size
         req_indices = np.repeat(np.arange(batch_size, dtype=np.int32), tokens_per_seq)
