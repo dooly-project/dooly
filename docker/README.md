@@ -110,7 +110,9 @@ in between show the commands it runs):
 The results are in `dooly-out/qwen3-0.6b/` on your machine (see [What you get](#what-you-get)).
 
 The first run on a new GPU is slower: FlashInfer and Triton compile kernels and keep them in
-`~/.cache/dooly-docker`, so later runs reuse them.
+`~/.cache/dooly-docker`, so later runs reuse them. On B200-class Blackwell GPUs (compute
+capability 10.x: B200, GB200, B300, GB300) FlashInfer also downloads the TensorRT-LLM kernels it
+runs there (attention and MoE) from `edge.urm.nvidia.com` into the same folder the first time.
 
 ---
 
@@ -472,7 +474,12 @@ model's page with the account your token belongs to, then download as usual:
 docker/dooly-docker.sh download meta-llama/Llama-3.1-8B      # with HF_TOKEN_FILE set
 ```
 
-Only `download` uses the internet; tracing and profiling run offline from your cache.
+Only `download` uses the internet; tracing and profiling run offline from your cache. The
+exception is the first run on a B200-class Blackwell GPU (B200, GB200, B300, GB300): FlashInfer
+downloads the TensorRT-LLM kernels it runs there from `edge.urm.nvidia.com` into `DOOLY_CACHE`
+(132 files, 85 MB for the three [example workloads](#example-workloads) on a GB200). A machine that
+cannot reach that host needs a `DOOLY_CACHE` copied from one that ran the same models on the same
+kind of GPU with the same image; from then on it runs offline.
 
 ---
 
@@ -509,7 +516,8 @@ Only `download` uses the internet; tracing and profiling run offline from your c
 | `argument --profiler-args: expected one argument` | Use the `=` form: `--profiler-args=--overwrite`. |
 | `0 result rows` when running again with the same `--out` | Operations already in that folder's `profile.db` are not measured again (DoolyProf reuses what it has). Use a new `--out`, or add `--profiler-args=--overwrite` to measure again. |
 | `Docker Hub has a newer jhkjames1110/doolyprof:latest (built ...) than this machine (built ...)` | Your copy of the image was built before Docker Hub's. Run the `docker pull` command it prints. |
-| `Chat template warmup failed` with a traceback, `FlashInfer's precompiled kernels are missing`, or `Unknown vLLM environment variable detected: VLLM_FAKE_*` in `trace.log` / `profile.log` | Harmless: vLLM runs without a tokenizer, compiles the FlashInfer kernels it needs (kept in `DOOLY_CACHE`), and does not know DoolyProf's own `VLLM_FAKE_*` settings (how it emulates the ranks of `--tp`). |
+| `Chat template warmup failed` with a traceback, `FlashInfer's precompiled kernels are missing`, or `Unknown vLLM environment variable detected: VLLM_FAKE_*` in `trace.log` / `profile.log` | Harmless: vLLM runs without a tokenizer, compiles (on B200-class GPUs also downloads) the FlashInfer kernels it needs (kept in `DOOLY_CACHE`), and does not know DoolyProf's own `VLLM_FAKE_*` settings (how it emulates the ranks of `--tp`). |
+| `AssertionError: Failed to get checksums.txt from ...` (or another FlashInfer download error) in `trace.log` / `profile.log`, on a B200-class Blackwell GPU | FlashInfer could not download the TensorRT-LLM kernels it runs there: the machine cannot reach `edge.urm.nvidia.com`. Allow that host, or copy a `DOOLY_CACHE` from a machine that ran the same models on the same kind of GPU with the same image. |
 
 ---
 

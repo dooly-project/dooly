@@ -11,6 +11,10 @@ This file is for coding agents that run DoolyProf for a user. People should read
   batch), then profiles it (times each operation over batch sizes) into a SQLite database.
 - The image is **offline** (`HF_HUB_OFFLINE=1`). A model must be fetched with `download` first.
   Weights are never needed; `download` fetches only config and tokenizer files.
+  On B200-class Blackwell GPUs (compute capability 10.x: B200, GB200, B300, GB300) the first run
+  also downloads FlashInfer's TensorRT-LLM kernels from `edge.urm.nvidia.com` into `$DOOLY_CACHE`;
+  later runs of the same models and backends with that `DOOLY_CACHE` need no network (a new model or
+  backend may download more).
 - Compute is always traced and profiled on one GPU, also for `--tp N` / `--dp N` (one rank
   of the split is emulated). Real multi-GPU runs are needed only for `--profile-comm`.
 - Every command of `dooly-docker.sh` and `example.sh` needs a Hugging Face token:
@@ -300,7 +304,7 @@ Measured on one RTX PRO 6000 Blackwell; an A100 is similar.
 | `--profile-comm`, 2-4 GPUs | adds 2-8 min |
 | `example.sh`, all three | ~10 min with compiled kernels (dense ~8, moe ~1.5, hetero ~1); ~15 min the first time |
 | `run-many` | ~1 min per round of models on the GPUs to trace and plan, then measuring (largest share first), then ~10 s per model to write: 8 models of 7-30B on 4 A100s ~5 min, against ~10 min as one `run` after another |
-| First run on a new GPU | add several minutes (kernel compilation, cached in `$DOOLY_CACHE`) |
+| First run on a new GPU | add several minutes (kernel compilation, cached in `$DOOLY_CACHE`; on B200-class GPUs also kernel downloads: `example.sh moe`'s trace 406 s on a GB200 the first time, 43 s after) |
 
 Run anything longer than ~2 minutes in the background and poll its output.
 
@@ -404,7 +408,8 @@ the profiler records it keeps its logs only in `dooly-out/NAME/`.
 | `profile exit 0 ... 0 result rows` on a rerun | Same `--out`: everything already in its `profile.db` | New `--out`, or `--profiler-args=--overwrite` |
 | `[WARN] Calls recorded on K-rank groups are not profiled` (`profile.log`) | Fewer GPUs than group size | Rerun with `--gpus K` if the user wants those measured |
 | `[WARN] the K GPUs of this group are not all linked by NVLink` (`profile.log`) | Run got GPUs from different NVLink islands | Results are stored under the `-pcie` label; rerun without `--devices`/`DOOLY_ANY_LINK` for NVLink numbers |
-| `Chat template warmup failed` with a traceback, `FlashInfer's precompiled kernels are missing`, `Unknown vLLM environment variable detected: VLLM_FAKE_*` (`trace.log`, `profile.log`) | Harmless: vLLM runs without a tokenizer, compiles the FlashInfer kernels it needs into `$DOOLY_CACHE`, and does not know DoolyProf's own `VLLM_FAKE_*` settings (rank emulation) | Nothing; judge the run by the success criteria |
+| `Chat template warmup failed` with a traceback, `FlashInfer's precompiled kernels are missing`, `Unknown vLLM environment variable detected: VLLM_FAKE_*` (`trace.log`, `profile.log`) | Harmless: vLLM runs without a tokenizer, compiles (on B200-class GPUs also downloads) the FlashInfer kernels it needs into `$DOOLY_CACHE`, and does not know DoolyProf's own `VLLM_FAKE_*` settings (rank emulation) | Nothing; judge the run by the success criteria |
+| `AssertionError: Failed to get checksums.txt from ...` or another FlashInfer download error (`trace.log`, `profile.log`), B200-class GPU | FlashInfer could not download the TensorRT-LLM kernels it runs on that GPU: no route to `edge.urm.nvidia.com` | Tell the user: that host must be reachable once, or `DOOLY_CACHE` copied from a machine that ran the same models on the same kind of GPU with the same image |
 | `Wrote N results` (`profile.log`) above R of the summary | A batch shape measured twice in one run is stored once | Nothing; R is what the database got |
 
 ## Rules
