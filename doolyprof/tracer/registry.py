@@ -269,6 +269,26 @@ def kv_cache_tensors(forward_context) -> list:
     return found
 
 
+def register_fixed_dims(tensors, label: str, registry=None) -> Dict[int, str]:
+    """Register every dim > 1 of ``tensors`` that the registry does not know
+    yet under ``label``; sizes it already knows keep their label. For tensors
+    the engine sizes once, before any batch exists: registering them before the
+    trace batch is chosen keeps the batch's integers clear of these sizes.
+    Returns the sizes registered."""
+    reg = TAINT_REGISTRY if registry is None else registry
+    added = {}
+    for t in tensors:
+        for size in t.shape:
+            size = int(size)
+            if size > 1 and size not in reg:
+                if registry is None:
+                    register_taint(size, Taint(label))
+                else:
+                    reg[size] = Taint(label)
+                added[size] = label
+    return added
+
+
 def register_kv_cache_dims(tensors, registry=None) -> Dict[int, str]:
     """Label the KV-cache dims no config value explains (the block count, which
     follows the GPU memory left after loading, and a block size the engine
@@ -278,18 +298,41 @@ def register_kv_cache_dims(tensors, registry=None) -> Dict[int, str]:
     registry (head counts and sizes, MODEL_CONFIG) keep their label; registering
     before the trace batch is chosen keeps the batch's integers clear of these
     sizes too. Returns the sizes registered."""
-    reg = TAINT_REGISTRY if registry is None else registry
-    added = {}
-    for t in tensors:
-        for size in t.shape:
-            size = int(size)
-            if size > 1 and size not in reg:
-                if registry is None:
-                    register_taint(size, Taint(KV_CACHE_LABEL))
-                else:
-                    reg[size] = Taint(KV_CACHE_LABEL)
-                added[size] = KV_CACHE_LABEL
-    return added
+    return register_fixed_dims(tensors, KV_CACHE_LABEL, registry)
+
+
+def block_table_tensors(runner) -> list:
+    """The engine's persistent block tables, which the scheduler's batches are
+    sliced from: vLLM's model runner keeps one [max_num_reqs, blocks per
+    request at max_model_len] table per KV-cache group
+    (``runner.block_tables.input_block_tables``), and an attention group whose
+    backend reads smaller blocks than the KV-cache manager hands out keeps the
+    table mapped to those kernel blocks, ``kernel_block_table`` [ubatches,
+    max_num_seqs, width x kernel blocks per block], with
+    ``kernel_block_offsets`` [kernel blocks per block]. The V1 model runner
+    (VLLM_USE_V2_MODEL_RUNNER=0) keeps its tables as
+    ``input_batch.block_table.block_tables[i].block_table.gpu``. Their sizes
+    follow max_model_len and the block sizes, never the batch. Missing or empty
+    ones are left out."""
+    import torch
+
+    found, seen = [], set()
+
+    def add(t):
+        if isinstance(t, torch.Tensor) and t.numel() and id(t) not in seen:
+            seen.add(id(t))
+            found.append(t)
+
+    for t in getattr(getattr(runner, "block_tables", None), "input_block_tables", None) or ():
+        add(t)
+    for groups in getattr(runner, "attn_groups", None) or ():
+        for group in groups if isinstance(groups, (list, tuple)) else (groups,):
+            add(getattr(group, "kernel_block_table", None))
+            add(getattr(group, "kernel_block_offsets", None))
+    v1 = getattr(getattr(runner, "input_batch", None), "block_table", None)
+    for table in getattr(v1, "block_tables", None) or ():
+        add(getattr(getattr(table, "block_table", None), "gpu", None))
+    return found
 
 
 def _label_name(entry):

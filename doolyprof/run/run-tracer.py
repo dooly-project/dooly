@@ -432,6 +432,15 @@ if __name__ == "__main__":
         _cache_dims = register_kv_cache_dims(_cache_tensors)
         print(f"[Tracer] KV-cache tensors: {len(_cache_tensors)}, shapes "
               f"{sorted({tuple(t.shape) for t in _cache_tensors})[:6]}; labelled KV_CACHE: {sorted(_cache_dims)}")
+        # So are the block tables' widths, and the kernel blocks per block of a backend that reads
+        # smaller blocks: FlashAttention 4 maps the block table to its 128-token blocks with one op
+        # over [NUM_REQS, width, kernel blocks]. Qwen3.8-27B's 896-token blocks give a width of 5 at
+        # max_model_len 4096, the default trace batch: two labels for one size stopped the trace.
+        from doolyprof.tracer.registry import block_table_tensors, register_fixed_dims
+        _tables = block_table_tensors(_runner)
+        _table_dims = register_fixed_dims(_tables, "MODEL_CONFIG")
+        print(f"[Tracer] Block-table tensors: {len(_tables)}, shapes "
+              f"{sorted({tuple(t.shape) for t in _tables})[:6]}; labelled MODEL_CONFIG: {sorted(_table_dims)}")
         # weights and what quantization rebuilt from them after loading
         # (repacked weights, scales): fixed sizes
         from doolyprof.tracer.registry import label_module_tensors

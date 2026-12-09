@@ -738,6 +738,35 @@ def test_kv_cache_dims_are_labelled():
     assert str(reg[12]) == "MODEL_CONFIG" and str(reg[396]) == "KV_CACHE"
 
 
+def test_block_table_dims_keep_the_trace_batch_clear():
+    # vLLM 0.33, Qwen3.8-27B with FlashAttention 4 (GB200): 896-token blocks at max_model_len
+    # 4096 make the block table 5 wide, and FA4's 128-token kernel blocks map it with one op over
+    # [NUM_REQS, width, 7]. The default trace batch of 5 then put NUM_REQS and MODEL_CONFIG on
+    # size 5 in one op ("Multiple different taints for input dimension size 5").
+    import types
+    from doolyprof.tracer.registry import block_table_tensors, choose_trace_batch_size, register_fixed_dims
+    attn = torch.zeros(263, 5, dtype=torch.int32)
+    runner = types.SimpleNamespace(
+        block_tables=types.SimpleNamespace(input_block_tables=[attn, torch.zeros(263, 1, dtype=torch.int32)]),
+        attn_groups=[[types.SimpleNamespace(kernel_block_table=torch.zeros(1, 263, 35, dtype=torch.int32),
+                                            kernel_block_offsets=torch.arange(7, dtype=torch.int32)),
+                      types.SimpleNamespace(kernel_block_table=None, kernel_block_offsets=None)],  # no kernel blocks
+                     [types.SimpleNamespace(kernel_block_table=attn[:0], kernel_block_offsets=None)]])  # empty
+    tables = block_table_tensors(runner)
+    assert [tuple(t.shape) for t in tables] == [(263, 5), (263, 1), (1, 263, 35), (7,)], [t.shape for t in tables]
+    reg = {263: Taint("MAX_NUM_REQS"), 4096: Taint("MODEL_CONFIG")}
+    assert choose_trace_batch_size(5, 12, 263, 521, dict(reg)) == 5  # what the trace ran before
+    added = register_fixed_dims(tables, "MODEL_CONFIG", registry=reg)
+    assert added == {5: "MODEL_CONFIG", 35: "MODEL_CONFIG", 7: "MODEL_CONFIG"}, added
+    assert str(reg[263]) == "MAX_NUM_REQS"  # a size the registry knew keeps its label
+    # 5 is the width, 6 + 1 = 7 the kernel blocks per block: the first clear batch is 8
+    assert choose_trace_batch_size(5, 12, 263, 521, reg) == 8
+    assert block_table_tensors(types.SimpleNamespace()) == []  # a runner without block tables
+    v1 = types.SimpleNamespace(input_batch=types.SimpleNamespace(block_table=types.SimpleNamespace(block_tables=[
+        types.SimpleNamespace(block_table=types.SimpleNamespace(gpu=attn))])))  # the V1 runner's layout
+    assert [tuple(t.shape) for t in block_table_tensors(v1)] == [(263, 5)]
+
+
 def test_device_block_still_places_new_tensors():
     # vLLM builds its model inside `with torch.device("cuda")` and records
     # torch.get_default_device() as each layer's load device; with the
