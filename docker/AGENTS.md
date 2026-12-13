@@ -57,8 +57,8 @@ yours to deal with; do not hand them back to the user as they are:
 | Token | `test -r "$HF_TOKEN_FILE" && test -s "$HF_TOKEN_FILE" && echo ok` | `ok`. Otherwise ask the user for the path of their token file. Never read, print or copy it. |
 | Driver | `nvidia-smi --query-gpu=index,name,driver_version,memory.used --format=csv` | GPUs listed, driver >= 580 |
 | Docker access | `docker info >/dev/null && echo ok` | `ok`. If permission denied: `export DOCKER="sudo docker"` and use `$DOCKER` below (do not run `sudo` for anything else). |
-| Image | `${DOCKER:-docker} pull jhkjames1110/doolyprof` | `Status: ...` with digest; 8 GB the first time. Skip it if the user says the image here is the one to use; `docker/dooly-docker.sh check-update` then says whether it or Docker Hub's was built later. |
-| GPUs in containers | `${DOCKER:-docker} run --rm --gpus all --entrypoint nvidia-smi jhkjames1110/doolyprof -L` | One `GPU i: ...` line per GPU. `could not select device driver` = NVIDIA Container Toolkit missing: report to the user, do not install system packages yourself. |
+| Image | `${DOCKER:-docker} pull jhkjames1110/doolyprof` | `Status: ...` with digest; 8 GB the first time. Skip it if the user says the image here is the one to use; `docker/dooly-docker.sh check-update` then says whether it or Docker Hub's was built later. On an arm64 machine (`uname -m` is `aarch64`: GB200, GH200) the published image cannot run: build one instead (`docker build -f docker/Dockerfile --build-arg DOOLY_REVISION=$(git rev-parse HEAD) -t doolyprof:local .`, from the repository root) and `export DOOLY_IMAGE=doolyprof:local`. |
+| GPUs in containers | `${DOCKER:-docker} run --rm --gpus all --entrypoint nvidia-smi ${DOOLY_IMAGE:-jhkjames1110/doolyprof} -L` | One `GPU i: ...` line per GPU. `could not select device driver` = NVIDIA Container Toolkit missing: report to the user, do not install system packages yourself. |
 | Self-test | `docker/dooly-docker.sh test` | Last line `[dooly] N/N suites passed` (every suite passed), exit 0, ~1 min |
 | FlashAttention versions | `docker/dooly-docker.sh flash-attn-versions` | Last line `[dooly] <GPU> (compute capability X.Y): --flash-attn-version ...`: the versions to run, see [FlashAttention versions](#flashattention-versions) |
 
@@ -272,7 +272,7 @@ Check after uploading:
    `diff -rq --exclude=.cache dooly-out/DoolyDB dooly-out/pr-N` prints nothing, and
    `docker/dooly-docker.sh verify /out/pr-N` is valid.
 8. **It is an open draft by that account** (public dataset, no token needed):
-   `${DOCKER:-docker} run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HUB_OFFLINE=0 --entrypoint python jhkjames1110/doolyprof -c
+   `${DOCKER:-docker} run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e HF_HUB_OFFLINE=0 --entrypoint python ${DOOLY_IMAGE:-jhkjames1110/doolyprof} -c
    "from huggingface_hub import HfApi; d = HfApi().get_discussion_details('dooly-project/DoolyDB', N, repo_type='dataset'); print(d.status, d.author, d.title)"`
    prints `draft <account> <your message>`.
 
@@ -385,6 +385,7 @@ the profiler records it keeps its logs only in `dooly-out/NAME/`.
 | `LocalEntryNotFoundError` / `outgoing traffic has been disabled` (`trace.log`) | Model missing from `$HF_CACHE`, or `HF_CACHE` points elsewhere than at download time | Download again with the same `HF_CACHE` |
 | `a Hugging Face token is required` / `HF_TOKEN_FILE=... is not a readable, non-empty file` (script, exit 2) | No token given, or a wrong path | Ask the user for the path of their token file |
 | `401` / `gated repo` (download), `download failed (...)` (example.sh), `the Hugging Face token was not accepted` (upload) | Token invalid or expired, or a gated model whose license the account has not accepted | Tell the user; do not look for another token |
+| `IMAGE is built for linux/amd64 and this machine is linux/arm64` (script, exit 2); `exec ...: exec format error` (docker) | The image is for another CPU architecture: the published one is amd64 only, GB200 and GH200 are arm64 | Build the image on this machine ([Preflight](#preflight-run-in-order-stop-and-report-on-the-first-failure), Image) and `export DOOLY_IMAGE=doolyprof:local`; do not look for another token: example.sh's `download failed` is this too |
 | `not uploaded: dooly verify found problems` (upload) | The folder is not what `dooly export` writes | [docs/how-to-contribute.md, If verify fails](../docs/how-to-contribute.md#if-verify-fails) |
 | `waiting for N free GPU(s)` / `waiting for GPU(s) ...` (script, repeats every 60 s) | GPUs in use (4 GB or more used, kernels running, or another user's process) or locked by another run (`/tmp/dooly_gpu<i>.lock`) | Wait, or tell the user. **Never** kill other processes or remove lock dirs you did not create. |
 | `waiting for N free GPUs linked by ...` | Only worse-connected GPUs are free | Wait, or `DOOLY_ANY_LINK=1` if the user accepts measurements on those links |
@@ -446,6 +447,23 @@ docker build -f "$SRC/docker/Dockerfile" --build-arg DOOLY_REVISION=$SHA \
 DOOLY_IMAGE=jhkjames1110/doolyprof:latest docker/dooly-docker.sh test     # every suite must pass
 docker push jhkjames1110/doolyprof:latest
 ```
+
+That publishes an amd64 image only. To publish amd64 and arm64 (GB200, GH200; every package of
+`docker/requirements.txt` has an arm64 wheel) under one tag instead, build both into a tag of the
+commit, test each, then point `latest` at it. The builder must be able to build arm64: an arm64
+machine appended to it, or QEMU (`docker run --privileged --rm tonistiigi/binfmt --install arm64`).
+
+```bash
+docker buildx create --use --name dooly-multi     # once
+docker buildx build --platform linux/amd64,linux/arm64 -f "$SRC/docker/Dockerfile" \
+  --build-arg DOOLY_REVISION=$SHA -t jhkjames1110/doolyprof:$SHA --push "$SRC"
+DOOLY_IMAGE=jhkjames1110/doolyprof:$SHA docker/dooly-docker.sh test   # on an amd64 and on an arm64 machine
+docker buildx imagetools create -t jhkjames1110/doolyprof:latest jhkjames1110/doolyprof:$SHA
+```
+
+Once `latest` holds both, publish only this way: a plain `docker push`, or the thin image below
+built with plain `docker build`, would replace it with an amd64-only image. `check-update` compares
+a machine's copy with Docker Hub's image for that machine's architecture.
 
 When only `doolyprof/` or `doolysim/` changed, the machine that built the previous image reuses
 its cached layers up to `COPY doolyprof`, so the build takes seconds and the push uploads only the

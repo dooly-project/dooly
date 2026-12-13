@@ -28,6 +28,7 @@ tokenizer. How DoolyProf works, and what its results mean:
 |---|---|
 | **GPU** | An NVIDIA GPU. Tested on A100 80GB and RTX PRO 6000 Blackwell. One GPU is enough; communication profiling needs one GPU per rank. |
 | **Driver** | NVIDIA driver 580 or newer (CUDA 13.0). Check with `nvidia-smi`. |
+| **CPU** | The published image is for x86-64 (amd64) machines. On an arm64 machine (NVIDIA GB200, GH200), [build the image yourself](#updating-and-building-the-image-yourself): the Dockerfile builds there as it is. |
 | **Docker** | Docker with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). |
 | **Disk** | About 18 GB for the image (an 8 GB download); about 26 GB where Docker also keeps the download (its containerd image store). |
 | **This repository** | For `docker/dooly-docker.sh`, the script that runs everything. |
@@ -538,3 +539,11 @@ To build the image from this repository instead:
 docker build -f docker/Dockerfile --build-arg DOOLY_REVISION=$(git rev-parse HEAD) -t doolyprof:local .
 DOOLY_IMAGE=doolyprof:local docker/dooly-docker.sh test
 ```
+
+On an arm64 machine (GB200, GH200) this is the way to run DoolyProf until Docker Hub has an arm64
+image: `jhkjames1110/doolyprof` is built for amd64 only, and Docker would pull its 8 GB there anyway,
+after which every container fails with `exec format error`. `dooly-docker.sh` checks the image's
+architecture before it runs anything (the copy on the machine, or before the first pull what
+Docker Hub has) and, when it is not the machine's, says so and how to build one.
+Every package of `docker/requirements.txt` has an arm64 wheel, so the build takes minutes; set
+`DOOLY_IMAGE=doolyprof:local` for every command (`export` it once).

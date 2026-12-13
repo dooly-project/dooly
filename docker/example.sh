@@ -70,9 +70,12 @@ declare -A STATUS SECS
 for n in "${names[@]}"; do
   m=${MODEL[$n]}
   [ -d "$HF/hub/models--${m//\//--}" ] && continue
-  if ! "$RUN" download "$m"; then
-    STATUS[$n]="download failed (is the token valid? a gated model also needs its license accepted on huggingface.co/$m)"
-  fi
+  "$RUN" download "$m"
+  case $? in
+    0) ;;
+    2) STATUS[$n]="not downloaded: dooly-docker.sh stopped before it (its message is above)" ;;
+    *) STATUS[$n]="download failed (is the token valid? a gated model also needs its license accepted on huggingface.co/$m)" ;;
+  esac
 done
 for n in "${names[@]}"; do
   [ -n "${STATUS[$n]:-}" ] && continue
