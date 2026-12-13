@@ -115,6 +115,16 @@ def _choose_gpus(n):
     return gpus, claimed, None
 
 
+def _fi_ar_note(text, log):
+    """The summary's note when the collective sweep's log says vLLM's FlashInfer all-reduce could not
+    set up its workspace (comm_profiler.FI_AR_UNAVAILABLE): its all_reduce sizes were then timed on
+    vLLM's next backends, not on what it serves with where the workspace can be made."""
+    if "FlashInfer all-reduce could not set up its workspace" not in text:
+        return ""
+    return (f" (all_reduce timed without vLLM's FlashInfer all-reduce: its workspace could not be made on this "
+            f"machine; [WARN] in {log})")
+
+
 def _nvcc_note():
     """A note when the nvcc kernels would be compiled with is missing or of another CUDA major version
     than PyTorch's build: FlashInfer compiles some kernels the first time they are used, with the
@@ -397,6 +407,7 @@ def _run(a, gpu):
         comm = ", collective measurements: " + (", ".join(f"{k} on {topo} x{size}" for topo, size, k in coll)
                                                  or "none")
         comm += f" (skipped {'/'.join(skipped)}-rank groups)" if skipped else ""
+        comm += _fi_ar_note(text, "profile.log")
     if budget:
         tokens, default, cap = (int(g) for g in budget.groups())
         comm += (f", token budget {tokens} of {default}"

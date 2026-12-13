@@ -473,8 +473,12 @@ def _collectives(r, gpus, db):
         cli._keep_run_files(db, None, {"comm.log": r.path("comm.log")}, uids=[r.run_uid])
     if rc != 0:
         return r.fail(f"measuring the collectives failed (exit {rc}); see {r.path('comm.log')}")
+    try:
+        note = cli._fi_ar_note(open(r.path("comm.log"), errors="replace").read(), r.path("comm.log"))
+    except OSError:
+        note = ""
     print(f"[dooly] {r.name}: collectives: " + (", ".join(f"{k} on {topo} x{size}" for topo, size, k in coll)
-                                                or "none"), flush=True)
+                                                or "none") + note, flush=True)
     return True
 
 

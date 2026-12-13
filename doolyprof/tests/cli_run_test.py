@@ -13,6 +13,8 @@
 - --flash-attn-version reaches the trace and the profile alike (--tracer-args/--profiler-args
   still win), the versions offered are the ones vLLM's attention config accepts, and the version
   vLLM says it used is read from the trace log (a run vLLM switched is not profiled)
+- the summary says when vLLM's FlashInfer all-reduce was off for the collective sweep (its
+  workspace could not be made), in the words comm_profiler warns with
 
 Runs directly: ``python doolyprof/tests/cli_run_test.py``. CPU only, standard library only.
 """
@@ -339,6 +341,20 @@ def test_flash_attn_versions_follow_vllm():
             else:
                 sys.modules[k] = v
 
+
+
+def test_summary_says_when_flashinfer_all_reduce_was_off():
+    # vLLM 0.33 on a GB200 without an IMEX channel: FlashInfer's all-reduce workspace failed on
+    # every rank (CUDA_ERROR_NOT_PERMITTED), vLLM turned it off and the sweep timed the next
+    # backends; comm_profiler warns, and the summary must say so. Its phrase, read from its source
+    # (importing it needs torch and vLLM):
+    import re
+    src = open(os.path.join(HERE, "..", "run", "comm_profiler.py")).read()
+    phrase = re.search(r'^FI_AR_UNAVAILABLE = "([^"]+)"', src, re.M).group(1)
+    log = f"Profiling all_reduce (dim=None, ndims=2) over 1733 sizes\n[WARN] rank 0: {phrase} on this machine\n"
+    note = cli._fi_ar_note(log, "profile.log")
+    assert note.startswith(" (all_reduce timed without vLLM's FlashInfer all-reduce") and "profile.log" in note, note
+    assert cli._fi_ar_note("Profiling all_reduce (dim=None, ndims=2) over 1733 sizes\n", "profile.log") == ""
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

@@ -429,6 +429,13 @@ The summary line then also says how many collective measurements were stored, e.
   to its GPU, read from the machine's CPU topology). Two ranks on the two hyperthreads of one
   core would make small collectives look up to twice as slow. The log names each rank's CPUs
   (`timing thread limited to ...`); `DOOLY_COMM_PIN_CPUS=0` turns this off.
+- On GB200 and GB300, vLLM's all-reduce of small and medium messages (up to 64 MiB at `--tp 2`)
+  is FlashInfer's, whose workspace is fabric memory, and that needs an IMEX channel: the script
+  gives the container the host's channels you may open (`/dev/nvidia-caps-imex-channels/channel*`,
+  made by the NVIDIA driver where IMEX is set up, e.g. its `NVreg_CreateImexChannel0=1` option, or
+  by NVIDIA's DRA driver in Kubernetes). Without one, vLLM falls back to its other all-reduce
+  backends and the summary says `all_reduce timed without vLLM's FlashInfer all-reduce`: those
+  numbers are not what vLLM serves with (on a GB200, 1-8 MiB all-reduces measured twice as slow).
 
 ### Long contexts
 
