@@ -33,6 +33,8 @@ parser.add_argument("--dtype", type=str, default="bfloat16", help="Model dtype")
 parser.add_argument("--prompts", type=str, default="Hello, how are you? I am fine, and ", help="Prompt to run")
 parser.add_argument("--batch-size", type=int, default=5, help="Requested number of identical prompts in the traced generate() call; raised to the nearest value whose NUM_REQS / cu_seqlens / NUM_TOKS avoid the taint registry (see choose_trace_batch_size)")
 parser.add_argument("--max-tokens", type=int, default=1, help="Max tokens to generate")
+parser.add_argument("--max-model-len", type=int, default=None,
+                    help="Optional engine context-length cap for small tracing runs; model configuration is unchanged")
 parser.add_argument("--trace_dir", type=str, default="./vllm_traces_tp", help="Directory to save trace")
 parser.add_argument("--gpu", type=int, default=0, help="GPU device index to use")
 parser.add_argument("--attention-backend", type=str, default="FLASH_ATTN", help="Attention backend (FLASHINFER, FLASH_ATTN, XFORMERS)")
@@ -46,7 +48,13 @@ parser.add_argument("--gpu-memory-cap", type=float, default=0.9,
                          "Raise it when the KV cache left after the weights cannot hold a trace batch whose "
                          "request count avoids every config value (the tracer says so).")
 parser.add_argument("--kv-cache-dtype", type=str, default="auto", help="vLLM KV-cache dtype literal (auto, fp8, fp8_e4m3, fp8_e5m2, ...); recorded in each attention module's state hash")
+parser.add_argument("--kv-cache-memory-bytes", type=int, default=None,
+                    help="Explicit per-GPU KV allocation; uses vLLM's supported manual cache sizing instead of automatic estimation")
 args = parser.parse_args()
+if args.max_model_len is not None and args.max_model_len < 1:
+    parser.error("--max-model-len must be positive")
+if args.kv_cache_memory_bytes is not None and args.kv_cache_memory_bytes < 1:
+    parser.error("--kv-cache-memory-bytes must be positive")
 
 import torch
 import torch.profiler
@@ -331,7 +339,8 @@ if __name__ == "__main__":
     print(f"[Tracer] Tracing {args.model} with fake TP={FAKE_TP}")
 
     # Auto-detect max_model_len from model config, capped at 32768 to avoid OOM
-    max_model_len = min(get_max_model_len(args.model), 32768)
+    max_model_len = min(get_max_model_len(args.model), args.max_model_len or 32768)
+    print(f"[Tracer] Engine max_model_len={max_model_len}")
 
     try:
         # Apply debug patches before LLM init
@@ -382,6 +391,12 @@ if __name__ == "__main__":
             # otherwise every FlashAttention version shares one signature.
             from doolyprof.tracer.hooks import pin_impl_settings
             pin_impl_settings(flash_attn_version=args.flash_attn_version)
+        if args.kv_cache_memory_bytes is not None:
+            from vllm.engine.arg_utils import EngineArgs
+            if "kv_cache_memory_bytes" not in getattr(EngineArgs, "__dataclass_fields__", {}):
+                raise RuntimeError("Installed vLLM lacks the requested manual KV-cache budget")
+            llm_kwargs["kv_cache_memory_bytes"] = args.kv_cache_memory_bytes
+            print(f"[Tracer] Explicit KV-cache budget: {args.kv_cache_memory_bytes} bytes per GPU")
         if args.quantization:
             llm_kwargs["quantization"] = args.quantization
         from doolyprof.profiler.utils.fake_tp import get_fake_ep
@@ -533,6 +548,11 @@ if __name__ == "__main__":
                 # overhead and memcpy records are the bulk of the file and are
                 # never read by HierarchicalTraceParser.
                 _KEEP = {"cpu_op", "kernel", "user_annotation"}
+                # The strict guard needs device copies as well as compute.
+                # Do not discard those records before the parser sees them.
+                from doolyprof.profiler.execution import enabled as execution_fingerprint_enabled
+                if execution_fingerprint_enabled():
+                    _KEEP.update({"gpu_memcpy", "gpu_memset"})
                 _n_all = len(data.get("traceEvents", []))
                 # Driver-API launches (Triton) carry no External id; link them
                 # to their enclosing CPU event while launch records still exist.

@@ -579,7 +579,7 @@ def _fill_from_fake_impl(func, args, kwargs, result):
 # nn.Module Hook
 # ---------------------------------------------------------------------------
 
-def _extract_module_state_hash(module: "torch.nn.Module") -> str:
+def _extract_module_state_hash(module: "torch.nn.Module", *, exclude_fields=()) -> str:
     """Short deterministic hash of a module instance's primitive attrs.
 
     Captures behavior-affecting config that differs across instances of the
@@ -688,6 +688,7 @@ def _extract_module_state_hash(module: "torch.nn.Module") -> str:
         for k, v in sorted(d.items())
         if not k.startswith("_")
         and k not in _NON_CONFIG_ATTRS
+        and k not in exclude_fields
         and is_primitive(v)
     )
     engine = _engine_config_state(module, d, _NON_CONFIG_ATTRS, is_primitive, canonicalize)
@@ -1064,6 +1065,12 @@ def _module_annotation(self, args, kwargs) -> str:
         # STATE:<hash> distinguishes module instances that differ only in
         # runtime-branching attrs (e.g. sliding_window). See
         # _extract_module_state_hash for the filter policy.
+        from doolyprof.profiler.theta_reuse import source_record
+        _theta_record = source_record(self, _extract_module_state_hash, args, kwargs)
+        if _theta_record is not None:
+            import base64, json
+            encoded = base64.urlsafe_b64encode(json.dumps(_theta_record).encode()).decode()
+            annotated_name += f" TIMING:{encoded}"
         _state_hash = _extract_module_state_hash(self)
         if _state_hash:
             annotated_name += f" STATE:{_state_hash}"

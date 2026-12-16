@@ -419,18 +419,48 @@ class SimulationPredictor:
             print(f"  Warning: Model prediction failed for {model_key}: {e}")
             return 0.0
 
-    def estimate_step_latency(self, sched_output, step_id: int = -1) -> float:
+    def _validate_execution_rows(self, execution_rows):
+        """Validate explicit per-operation rows from an audited execution record.
+
+        Scheduled tokens remain authoritative for attention and request work.
+        This does not infer graph padding or add a fitted timing adjustment.
+        """
+        if execution_rows is None:
+            return {}
+        if not isinstance(execution_rows, dict):
+            raise TypeError('execution_rows must map operation keys to row counts')
+        supported = {
+            f'{op}_{sig[:8]}' for op, sig in self.model_operations
+            if (op, sig) not in self.context_split_ops
+        }
+        for key, rows in execution_rows.items():
+            if key not in supported:
+                raise ValueError(f'Unknown or context-dependent operation: {key}')
+            if isinstance(rows, bool) or not isinstance(rows, int) or rows <= 0:
+                raise ValueError(f'Execution rows must be a positive integer: {key}')
+            rounded_rows = ((rows + 7) // 8) * 8
+            cache = getattr(self.latency_predictor, 'predictions', {})
+            if (rounded_rows,) not in cache.get(key, {}):
+                raise ValueError(f'No cached prediction for {key} at {rounded_rows} rows')
+        return dict(execution_rows)
+
+    def estimate_step_latency(self, sched_output, step_id: int = -1,
+                              *, execution_rows: Optional[Dict[str, int]] = None) -> float:
         """Estimate step latency using regression models.
 
         Args:
             sched_output: SchedulerOutput from scheduler.schedule()
             step_id: Current step ID for debug output
+            execution_rows: Audited executed rows keyed by operation and short
+                signature. Omitted operations retain their scheduled-token input.
         Returns:
             Estimated step latency in milliseconds
         """
         if self.latency_predictor is None or not self.model_operations:
             print(f"[WARNING] Latency predictor or model operations not available, using fallback duration")
             return self.fallback_duration_ms
+
+        execution_rows = self._validate_execution_rows(execution_rows)
 
         # Debug: Show available models on first call
         if is_verbose() and step_id == 0:
@@ -498,7 +528,7 @@ class SimulationPredictor:
                     try:
                         pred = self.latency_predictor.predict_simple(
                             model_key,
-                            num_tokens=batch.total_tokens
+                            num_tokens=execution_rows.get(model_key, batch.total_tokens)
                         )
                         contribution = pred * count
                         total_latency_ms += contribution
@@ -546,7 +576,8 @@ class SimulationPredictor:
             print(f"Warning: Latency estimation failed: {e}, using fixed duration")
             return self.fallback_duration_ms
         
-    def estimate_step_latency_with_breakdown(self, sched_output, step_id: int = -1) -> Tuple[float, float, Dict[str, float], List[Dict]]:
+    def estimate_step_latency_with_breakdown(self, sched_output, step_id: int = -1,
+                                            *, execution_rows: Optional[Dict[str, int]] = None) -> Tuple[float, float, Dict[str, float], List[Dict]]:
         """Estimate step latency with detailed operation breakdown for JSON output.
 
         Returns:
@@ -556,21 +587,25 @@ class SimulationPredictor:
         self._operation_breakdown = []
 
         # Call the original function
-        gpu_latency_ms, comm_latency_ms, per_comm_latency_dict = self.estimate_step_latency_log(sched_output, step_id)
+        gpu_latency_ms, comm_latency_ms, per_comm_latency_dict = self.estimate_step_latency_log(
+            sched_output, step_id, execution_rows=execution_rows)
 
         # Return with breakdown
         return gpu_latency_ms, comm_latency_ms, per_comm_latency_dict, self._operation_breakdown
 
 
-    def estimate_step_latency_log(self, sched_output, step_id: int = -1) -> Tuple[float, float, Dict[str, float]]:
+    def estimate_step_latency_log(self, sched_output, step_id: int = -1,
+                                  *, execution_rows: Optional[Dict[str, int]] = None) -> Tuple[float, float, Dict[str, float]]:
         """Estimate step latency using regression models.
 
         Args:
             sched_output: SchedulerOutput from scheduler.schedule()
             step_id: Current step ID for debug output
+            execution_rows: Explicit per-operation rows, as in estimate_step_latency.
         Returns:
             Tuple of (gpu_latency_ms, comm_latency_ms, per_comm_latency_dict)
         """
+        execution_rows = self._validate_execution_rows(execution_rows)
         per_communication_latency = {
             'all_reduce_latency_ms': 0.0,
             'all_reduce_count': 0,
@@ -654,7 +689,7 @@ class SimulationPredictor:
                     try:
                         pred = self.latency_predictor.predict_simple(
                             model_key,
-                            num_tokens=batch.total_tokens
+                            num_tokens=execution_rows.get(model_key, batch.total_tokens)
                         )
                         contribution = pred * count
                         total_latency_ms += contribution

@@ -1,0 +1,3 @@
+# CPU contracts only; keep the installed torch/vLLM/CUDA environment intact.
+pytest>=8,<10
+numpy

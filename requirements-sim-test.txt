@@ -1,0 +1,6 @@
+# Experiment dependencies only. Preserve the installed torch/vLLM/CUDA stack.
+pytest>=8,<10
+numpy
+pandas
+scikit-learn
+attrs

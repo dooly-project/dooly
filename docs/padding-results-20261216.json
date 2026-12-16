@@ -1,0 +1,2566 @@
+{
+  "status": "complete",
+  "scope": {
+    "registered_before_measurement": true,
+    "conditions": 50,
+    "clean_repetitions": 3,
+    "separate_execution_probe_repetitions": 1,
+    "fit_parameters": 0,
+    "scope": "Real Qwen3-32B TP2 BF16 FlashInfer vLLM0.17.1; four audited linear signatures; fixed 10000 KV blocks",
+    "comparison": [
+      "original",
+      "legacy explicit rows",
+      "automatic rows"
+    ],
+    "acceptance": "Report paired MAPE/WAPE, per-condition regressions, pad/no-pad controls, bootstrap intervals, and runtime dispatch validation. No guarantee of universal improvement.",
+    "comparator_repair": "Explicit comparator now uses policy.operation_keys, avoiding cache-validation loop variable shadowing. Candidate unchanged. Reusing original GPU observations."
+  },
+  "completed_runs": 200,
+  "total_runs": 200,
+  "missing_runs": [],
+  "validated_probe_records": 7748,
+  "overall": {
+    "predicted_ms": {
+      "mape": 3.9809390298327956,
+      "wape": 4.638814203159636
+    },
+    "candidate_ms": {
+      "mape": 3.9765736366548143,
+      "wape": 4.630425080891293
+    }
+  },
+  "phases": {
+    "prefill": {
+      "predicted_ms": {
+        "mape": 6.426755592830241,
+        "wape": 5.6086482557037165
+      },
+      "candidate_ms": {
+        "mape": 6.426755592830241,
+        "wape": 5.6086482557037165
+      }
+    },
+    "mixed": {
+      "predicted_ms": {
+        "mape": 13.611830329681212,
+        "wape": 3.264435941541558
+      },
+      "candidate_ms": {
+        "mape": 13.404785967525536,
+        "wape": 3.224839983956077
+      }
+    },
+    "decode": {
+      "predicted_ms": {
+        "mape": 3.7273609498187703,
+        "wape": 4.762353497574252
+      },
+      "candidate_ms": {
+        "mape": 3.7273609498187703,
+        "wape": 4.762353497574252
+      }
+    }
+  },
+  "by_execution_mode": {
+    "graph": {
+      "predicted_ms": {
+        "mape": 1.4731173302878549,
+        "wape": 2.6039508494735952
+      },
+      "candidate_ms": {
+        "mape": 1.4683428812337525,
+        "wape": 2.5947571714136894
+      }
+    },
+    "eager": {
+      "predicted_ms": {
+        "mape": 30.74409872966396,
+        "wape": 25.856382521838203
+      },
+      "candidate_ms": {
+        "mape": 30.74409872966396,
+        "wape": 25.856382521838203
+      }
+    }
+  },
+  "conditions": [
+    {
+      "condition": "composition-n129-b16",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 4.154702033069098,
+          "wape": 4.1804881724496665
+        },
+        "candidate_ms": {
+          "mape": 4.154702033069098,
+          "wape": 4.1804881724496665
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "composition-n129-b16",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 28.66361771525189,
+          "wape": 28.66541617337161
+        },
+        "candidate_ms": {
+          "mape": 28.66361771525189,
+          "wape": 28.66541617337161
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "composition-n129-b16",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.166430309064941,
+          "wape": 5.166590067630439
+        },
+        "candidate_ms": {
+          "mape": 5.166430309064941,
+          "wape": 5.166590067630439
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "composition-n129-b3",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 165,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 1.197599712400501,
+          "wape": 1.1982630581369829
+        },
+        "candidate_ms": {
+          "mape": 1.197599712400501,
+          "wape": 1.1982630581369829
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "composition-n129-b3",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 27.107934104284105,
+          "wape": 27.110078612280326
+        },
+        "candidate_ms": {
+          "mape": 27.107934104284105,
+          "wape": 27.110078612280326
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "composition-n129-b3",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 10.925627669338663,
+          "wape": 10.925709017286291
+        },
+        "candidate_ms": {
+          "mape": 10.925627669338663,
+          "wape": 10.925709017286291
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-eager-n129-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 31.66696638677112,
+          "wape": 31.729945359697407
+        },
+        "candidate_ms": {
+          "mape": 31.66696638677112,
+          "wape": 31.729945359697407
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-eager-n129-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 31.797064689071398,
+          "wape": 31.79884562600245
+        },
+        "candidate_ms": {
+          "mape": 31.797064689071398,
+          "wape": 31.79884562600245
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-eager-n129-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 6.714186748122144,
+          "wape": 6.71477550337266
+        },
+        "candidate_ms": {
+          "mape": 6.714186748122144,
+          "wape": 6.71477550337266
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-eager-n257-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 30.76208075082533,
+          "wape": 30.843183646995946
+        },
+        "candidate_ms": {
+          "mape": 30.76208075082533,
+          "wape": 30.843183646995946
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-eager-n257-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 26.125038833130162,
+          "wape": 26.126412116060795
+        },
+        "candidate_ms": {
+          "mape": 26.125038833130162,
+          "wape": 26.126412116060795
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-eager-n257-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 6.762476740702633,
+          "wape": 6.76273890211051
+        },
+        "candidate_ms": {
+          "mape": 6.762476740702633,
+          "wape": 6.76273890211051
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-eager-n33-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 30.816651423656776,
+          "wape": 30.938707020032776
+        },
+        "candidate_ms": {
+          "mape": 30.816651423656776,
+          "wape": 30.938707020032776
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-eager-n33-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 33.732801451577714,
+          "wape": 33.744798641711164
+        },
+        "candidate_ms": {
+          "mape": 33.732801451577714,
+          "wape": 33.744798641711164
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-eager-n33-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 7.151186989255559,
+          "wape": 7.151342747569186
+        },
+        "candidate_ms": {
+          "mape": 7.151186989255559,
+          "wape": 7.151342747569186
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-eager-n513-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 31.4083390256307,
+          "wape": 31.512169977867806
+        },
+        "candidate_ms": {
+          "mape": 31.4083390256307,
+          "wape": 31.512169977867806
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-eager-n513-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 22.554634041884217,
+          "wape": 22.555030645710314
+        },
+        "candidate_ms": {
+          "mape": 22.554634041884217,
+          "wape": 22.555030645710314
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-eager-n513-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 7.101554913426857,
+          "wape": 7.102444149900955
+        },
+        "candidate_ms": {
+          "mape": 7.101554913426857,
+          "wape": 7.102444149900955
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-graph-n129-cap256",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 1.1449470281398904,
+          "wape": 1.1783708290416621
+        },
+        "candidate_ms": {
+          "mape": 1.1449470281398904,
+          "wape": 1.1783708290416621
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-graph-n129-cap256",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 28.443581235153435,
+          "wape": 28.45009754767064
+        },
+        "candidate_ms": {
+          "mape": 28.443581235153435,
+          "wape": 28.45009754767064
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-graph-n129-cap256",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.312102985834242,
+          "wape": 5.3122126532996585
+        },
+        "candidate_ms": {
+          "mape": 5.312102985834242,
+          "wape": 5.3122126532996585
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-graph-n257-cap256",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.9924879253444374,
+          "wape": 1.0202061567818603
+        },
+        "candidate_ms": {
+          "mape": 0.9924879253444374,
+          "wape": 1.0202061567818603
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-graph-n257-cap256",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 25.604609608400104,
+          "wape": 25.60465155313398
+        },
+        "candidate_ms": {
+          "mape": 25.604609608400104,
+          "wape": 25.60465155313398
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-graph-n257-cap256",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.477564394986037,
+          "wape": 5.47780719171812
+        },
+        "candidate_ms": {
+          "mape": 5.477564394986037,
+          "wape": 5.47780719171812
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-graph-n33-cap256",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 2.4888371498288375,
+          "wape": 2.5099272346454793
+        },
+        "candidate_ms": {
+          "mape": 2.4888371498288375,
+          "wape": 2.5099272346454793
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-graph-n33-cap256",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 11.507266820902268,
+          "wape": 11.514567262724173
+        },
+        "candidate_ms": {
+          "mape": 11.507266820902268,
+          "wape": 11.514567262724173
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-graph-n33-cap256",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.403050127065076,
+          "wape": 5.403153848073831
+        },
+        "candidate_ms": {
+          "mape": 5.403050127065076,
+          "wape": 5.403153848073831
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-graph-n513-cap256",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 1.6033519208145939,
+          "wape": 1.6432924311713726
+        },
+        "candidate_ms": {
+          "mape": 1.6033519208145939,
+          "wape": 1.6432924311713726
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-graph-n513-cap256",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 21.73697144353579,
+          "wape": 21.7373328973433
+        },
+        "candidate_ms": {
+          "mape": 21.73697144353579,
+          "wape": 21.7373328973433
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "control-graph-n513-cap256",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.6968000259955,
+          "wape": 5.696937156820061
+        },
+        "candidate_ms": {
+          "mape": 5.6968000259955,
+          "wape": 5.696937156820061
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "decode-b1-kv128",
+      "phase": "decode",
+      "batches": 141,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.8061732593181911,
+          "wape": 0.8166081522265656
+        },
+        "candidate_ms": {
+          "mape": 0.8061732593181911,
+          "wape": 0.8166081522265656
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "decode-b1-kv128",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.856046303641491,
+          "wape": 5.868704859313401
+        },
+        "candidate_ms": {
+          "mape": 5.856046303641491,
+          "wape": 5.868704859313401
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "decode-b17-kv2048",
+      "phase": "decode",
+      "batches": 141,
+      "padded_batches": 138,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 3.2084069288533485,
+          "wape": 3.2097465620091574
+        },
+        "candidate_ms": {
+          "mape": 3.2084069288533485,
+          "wape": 3.2097465620091574
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "decode-b17-kv2048",
+      "phase": "mixed",
+      "batches": 12,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 2.9951916495156965,
+          "wape": 2.8323373008600043
+        },
+        "candidate_ms": {
+          "mape": 2.9951916495156965,
+          "wape": 2.8323373008600043
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "decode-b17-kv2048",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 4.881454649639649,
+          "wape": 4.881496018105835
+        },
+        "candidate_ms": {
+          "mape": 4.881454649639649,
+          "wape": 4.881496018105835
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "decode-b33-kv4096",
+      "phase": "decode",
+      "batches": 141,
+      "padded_batches": 126,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 4.147183995164244,
+          "wape": 4.146878051778165
+        },
+        "candidate_ms": {
+          "mape": 4.147183995164244,
+          "wape": 4.146878051778165
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "decode-b33-kv4096",
+      "phase": "mixed",
+      "batches": 48,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.8442073247677532,
+          "wape": 0.7762963663452015
+        },
+        "candidate_ms": {
+          "mape": 0.8442073247677532,
+          "wape": 0.7762963663452015
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "decode-b33-kv4096",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.049987704686554,
+          "wape": 5.050066807910811
+        },
+        "candidate_ms": {
+          "mape": 5.049987704686554,
+          "wape": 5.050066807910811
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "decode-b7-kv512",
+      "phase": "decode",
+      "batches": 141,
+      "padded_batches": 141,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.722004434221276,
+          "wape": 0.7354211448912901
+        },
+        "candidate_ms": {
+          "mape": 0.722004434221276,
+          "wape": 0.7354211448912901
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "decode-b7-kv512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 7.268926876710401,
+          "wape": 7.268971215623694
+        },
+        "candidate_ms": {
+          "mape": 7.268926876710401,
+          "wape": 7.268971215623694
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n1025-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 1.0114490000957774,
+          "wape": 1.0322526600710191
+        },
+        "candidate_ms": {
+          "mape": 1.0114490000957774,
+          "wape": 1.0322526600710191
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n1025-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 21.722721867204587,
+          "wape": 21.724110356896926
+        },
+        "candidate_ms": {
+          "mape": 21.722721867204587,
+          "wape": 21.724110356896926
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n1025-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.311213706594405,
+          "wape": 5.311288495837397
+        },
+        "candidate_ms": {
+          "mape": 5.311213706594405,
+          "wape": 5.311288495837397
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n127-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.9760971617749237,
+          "wape": 0.993011315130626
+        },
+        "candidate_ms": {
+          "mape": 0.9760971617749237,
+          "wape": 0.993011315130626
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n127-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 8.520265548926194,
+          "wape": 8.550965469218351
+        },
+        "candidate_ms": {
+          "mape": 8.520265548926194,
+          "wape": 8.550965469218351
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n127-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.3444370251690945,
+          "wape": 5.344546803494392
+        },
+        "candidate_ms": {
+          "mape": 5.3444370251690945,
+          "wape": 5.344546803494392
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n128-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.6205269662852126,
+          "wape": 0.6327832393277424
+        },
+        "candidate_ms": {
+          "mape": 0.6205269662852126,
+          "wape": 0.6327832393277424
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n128-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 8.342412534384625,
+          "wape": 8.348875677706031
+        },
+        "candidate_ms": {
+          "mape": 8.342412534384625,
+          "wape": 8.348875677706031
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n128-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.58812925074894,
+          "wape": 5.588188405402508
+        },
+        "candidate_ms": {
+          "mape": 5.58812925074894,
+          "wape": 5.588188405402508
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n129-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 1.1235430584049815,
+          "wape": 1.1492996467203676
+        },
+        "candidate_ms": {
+          "mape": 1.1235430584049815,
+          "wape": 1.1492996467203676
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n129-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 29.591562933197952,
+          "wape": 29.646932279600513
+        },
+        "candidate_ms": {
+          "mape": 29.591562933197952,
+          "wape": 29.646932279600513
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n129-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.228293704298723,
+          "wape": 5.2285032807857466
+        },
+        "candidate_ms": {
+          "mape": 5.228293704298723,
+          "wape": 5.2285032807857466
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n17-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 4.070661965527399,
+          "wape": 4.111287231105299
+        },
+        "candidate_ms": {
+          "mape": 4.070661965527399,
+          "wape": 4.111287231105299
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n17-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 13.074266049649337,
+          "wape": 13.074916201570916
+        },
+        "candidate_ms": {
+          "mape": 13.074266049649337,
+          "wape": 13.074916201570916
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n17-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.60040845104273,
+          "wape": 5.600590161285913
+        },
+        "candidate_ms": {
+          "mape": 5.60040845104273,
+          "wape": 5.600590161285913
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n255-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 3.7569045167080977,
+          "wape": 3.782725196361536
+        },
+        "candidate_ms": {
+          "mape": 3.7569045167080977,
+          "wape": 3.782725196361536
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n255-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 20.50253680002568,
+          "wape": 20.505388857650136
+        },
+        "candidate_ms": {
+          "mape": 20.50253680002568,
+          "wape": 20.505388857650136
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n255-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.347742384788161,
+          "wape": 5.347779003987944
+        },
+        "candidate_ms": {
+          "mape": 5.347742384788161,
+          "wape": 5.347779003987944
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n256-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 1.1981494055076845,
+          "wape": 1.2160872119951045
+        },
+        "candidate_ms": {
+          "mape": 1.1981494055076845,
+          "wape": 1.2160872119951045
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n256-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 19.066708626520214,
+          "wape": 19.06752507001344
+        },
+        "candidate_ms": {
+          "mape": 19.066708626520214,
+          "wape": 19.06752507001344
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n256-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.207017555553468,
+          "wape": 5.207205482879213
+        },
+        "candidate_ms": {
+          "mape": 5.207017555553468,
+          "wape": 5.207205482879213
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n257-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 1.4793126616682666,
+          "wape": 1.51614643867564
+        },
+        "candidate_ms": {
+          "mape": 1.4793126616682666,
+          "wape": 1.51614643867564
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n257-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 25.097535689400118,
+          "wape": 25.10271137898132
+        },
+        "candidate_ms": {
+          "mape": 21.3587275611633,
+          "wape": 21.364161598856988
+        }
+      },
+      "mape_change_pp": -3.738808128236819
+    },
+    {
+      "condition": "mixed-n257-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.162818823416101,
+          "wape": 5.163190587845919
+        },
+        "candidate_ms": {
+          "mape": 5.162818823416101,
+          "wape": 5.163190587845919
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n273-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 1.049219569041181,
+          "wape": 1.072495797584492
+        },
+        "candidate_ms": {
+          "mape": 1.049219569041181,
+          "wape": 1.072495797584492
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n273-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 21.970402330470662,
+          "wape": 21.99929539221958
+        },
+        "candidate_ms": {
+          "mape": 21.287820927921704,
+          "wape": 21.316966738207093
+        }
+      },
+      "mape_change_pp": -0.6825814025489585
+    },
+    {
+      "condition": "mixed-n273-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.130711768313668,
+          "wape": 5.130732395730212
+        },
+        "candidate_ms": {
+          "mape": 5.130711768313668,
+          "wape": 5.130732395730212
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n289-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.9938189221586433,
+          "wape": 1.0138644362219769
+        },
+        "candidate_ms": {
+          "mape": 0.9938189221586433,
+          "wape": 1.0138644362219769
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n289-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 19.76169831639305,
+          "wape": 19.763905998477657
+        },
+        "candidate_ms": {
+          "mape": 19.638663782954332,
+          "wape": 19.640874850219454
+        }
+      },
+      "mape_change_pp": -0.1230345334387195
+    },
+    {
+      "condition": "mixed-n289-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.186606498488443,
+          "wape": 5.186824717082558
+        },
+        "candidate_ms": {
+          "mape": 5.186606498488443,
+          "wape": 5.186824717082558
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n305-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.8220030080871193,
+          "wape": 0.8366299589541171
+        },
+        "candidate_ms": {
+          "mape": 0.8220030080871193,
+          "wape": 0.8366299589541171
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n305-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 22.350911933387668,
+          "wape": 22.35110592650322
+        },
+        "candidate_ms": {
+          "mape": 20.91682485409841,
+          "wape": 20.917022430038017
+        }
+      },
+      "mape_change_pp": -1.434087079289256
+    },
+    {
+      "condition": "mixed-n305-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.130464121032048,
+          "wape": 5.130732395730207
+        },
+        "candidate_ms": {
+          "mape": 5.130464121032048,
+          "wape": 5.130732395730207
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n31-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5452062268378519,
+          "wape": 0.5558904338074316
+        },
+        "candidate_ms": {
+          "mape": 0.5452062268378519,
+          "wape": 0.5558904338074316
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n31-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 10.477030945427112,
+          "wape": 10.483480144633175
+        },
+        "candidate_ms": {
+          "mape": 10.477030945427112,
+          "wape": 10.483480144633175
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n31-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.147616402255582,
+          "wape": 5.147891636365696
+        },
+        "candidate_ms": {
+          "mape": 5.147616402255582,
+          "wape": 5.147891636365696
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n32-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5207431020864752,
+          "wape": 0.5315911866255889
+        },
+        "candidate_ms": {
+          "mape": 0.5207431020864752,
+          "wape": 0.5315911866255889
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n32-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 9.764004307287452,
+          "wape": 9.773556681801601
+        },
+        "candidate_ms": {
+          "mape": 9.764004307287452,
+          "wape": 9.773556681801601
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n32-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.226539966728382,
+          "wape": 5.226651678282607
+        },
+        "candidate_ms": {
+          "mape": 5.226539966728382,
+          "wape": 5.226651678282607
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n321-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5469057635318586,
+          "wape": 0.560672335679457
+        },
+        "candidate_ms": {
+          "mape": 0.5469057635318586,
+          "wape": 0.560672335679457
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n321-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 20.173546968299007,
+          "wape": 20.17423005670202
+        },
+        "candidate_ms": {
+          "mape": 19.829365855215627,
+          "wape": 19.830051888834387
+        }
+      },
+      "mape_change_pp": -0.34418111308337984
+    },
+    {
+      "condition": "mixed-n321-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.373120887915094,
+          "wape": 5.373167186219585
+        },
+        "candidate_ms": {
+          "mape": 5.373120887915094,
+          "wape": 5.373167186219585
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n33-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5582394570844947,
+          "wape": 0.571005089451944
+        },
+        "candidate_ms": {
+          "mape": 0.5582394570844947,
+          "wape": 0.571005089451944
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n33-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 10.372931360865037,
+          "wape": 10.381765225428033
+        },
+        "candidate_ms": {
+          "mape": 10.372931360865037,
+          "wape": 10.381765225428033
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n33-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.174206608878774,
+          "wape": 5.1747774173916365
+        },
+        "candidate_ms": {
+          "mape": 5.174206608878774,
+          "wape": 5.1747774173916365
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n337-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.635745874364801,
+          "wape": 0.6587880317648076
+        },
+        "candidate_ms": {
+          "mape": 0.635745874364801,
+          "wape": 0.6587880317648076
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n337-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 19.596543400070384,
+          "wape": 19.59916975754303
+        },
+        "candidate_ms": {
+          "mape": 19.570354747658826,
+          "wape": 19.57298196057683
+        }
+      },
+      "mape_change_pp": -0.026188652411558877
+    },
+    {
+      "condition": "mixed-n337-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.083114944020035,
+          "wape": 5.0833963786303595
+        },
+        "candidate_ms": {
+          "mape": 5.083114944020035,
+          "wape": 5.0833963786303595
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n353-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.4863495206926145,
+          "wape": 0.49652510039880127
+        },
+        "candidate_ms": {
+          "mape": 0.4863495206926145,
+          "wape": 0.49652510039880127
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n353-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 19.505914927723538,
+          "wape": 19.509175638542388
+        },
+        "candidate_ms": {
+          "mape": 19.36094430228086,
+          "wape": 19.36421088567142
+        }
+      },
+      "mape_change_pp": -0.14497062544267791
+    },
+    {
+      "condition": "mixed-n353-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.180025584070251,
+          "wape": 5.180338089963118
+        },
+        "candidate_ms": {
+          "mape": 5.180025584070251,
+          "wape": 5.180338089963118
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n369-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.6177639064805286,
+          "wape": 0.6305973555222795
+        },
+        "candidate_ms": {
+          "mape": 0.6177639064805286,
+          "wape": 0.6305973555222795
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n369-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 18.606268451187223,
+          "wape": 18.609486180591578
+        },
+        "candidate_ms": {
+          "mape": 17.94837634303777,
+          "wape": 17.95162008081821
+        }
+      },
+      "mape_change_pp": -0.6578921081494542
+    },
+    {
+      "condition": "mixed-n369-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.161732080372288,
+          "wape": 5.162263519154978
+        },
+        "candidate_ms": {
+          "mape": 5.161732080372288,
+          "wape": 5.162263519154978
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n385-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5166278123496364,
+          "wape": 0.5258500631259975
+        },
+        "candidate_ms": {
+          "mape": 0.5166278123496364,
+          "wape": 0.5258500631259975
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n385-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 24.2947250559266,
+          "wape": 24.296368424720075
+        },
+        "candidate_ms": {
+          "mape": 21.26204460629633,
+          "wape": 21.263753806861967
+        }
+      },
+      "mape_change_pp": -3.03268044963027
+    },
+    {
+      "condition": "mixed-n385-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.248262113749119,
+          "wape": 5.248403439291305
+        },
+        "candidate_ms": {
+          "mape": 5.248262113749119,
+          "wape": 5.248403439291305
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n401-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5681815869472049,
+          "wape": 0.5799340113707022
+        },
+        "candidate_ms": {
+          "mape": 0.5681815869472049,
+          "wape": 0.5799340113707022
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n401-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 20.97713543412873,
+          "wape": 20.979331525248092
+        },
+        "candidate_ms": {
+          "mape": 20.573659829699192,
+          "wape": 20.575867133639
+        }
+      },
+      "mape_change_pp": -0.4034756044295378
+    },
+    {
+      "condition": "mixed-n401-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.323720348296772,
+          "wape": 5.323763099683386
+        },
+        "candidate_ms": {
+          "mape": 5.323720348296772,
+          "wape": 5.323763099683386
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n417-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5726722972121425,
+          "wape": 0.585266145528389
+        },
+        "candidate_ms": {
+          "mape": 0.5726722972121425,
+          "wape": 0.585266145528389
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n417-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 19.97873534324524,
+          "wape": 19.979766714921283
+        },
+        "candidate_ms": {
+          "mape": 19.558666865922582,
+          "wape": 19.559703651743618
+        }
+      },
+      "mape_change_pp": -0.4200684773226584
+    },
+    {
+      "condition": "mixed-n417-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.280244296207957,
+          "wape": 5.280318792782589
+        },
+        "candidate_ms": {
+          "mape": 5.280244296207957,
+          "wape": 5.280318792782589
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n433-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5636326955247147,
+          "wape": 0.5766291068130779
+        },
+        "candidate_ms": {
+          "mape": 0.5636326955247147,
+          "wape": 0.5766291068130779
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n433-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 19.252110295037493,
+          "wape": 19.255670527660023
+        },
+        "candidate_ms": {
+          "mape": 19.097177830124853,
+          "wape": 19.100744893831365
+        }
+      },
+      "mape_change_pp": -0.15493246491264046
+    },
+    {
+      "condition": "mixed-n433-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.271589629948649,
+          "wape": 5.271995121375136
+        },
+        "candidate_ms": {
+          "mape": 5.271589629948649,
+          "wape": 5.271995121375136
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n449-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5978413332334935,
+          "wape": 0.6126955750757519
+        },
+        "candidate_ms": {
+          "mape": 0.5978413332334935,
+          "wape": 0.6126955750757519
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n449-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 17.478122201251946,
+          "wape": 17.481078446902078
+        },
+        "candidate_ms": {
+          "mape": 16.89522371575289,
+          "wape": 16.89820084303052
+        }
+      },
+      "mape_change_pp": -0.5828984854990544
+    },
+    {
+      "condition": "mixed-n449-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.303374379265039,
+          "wape": 5.303432428997127
+        },
+        "candidate_ms": {
+          "mape": 5.303374379265039,
+          "wape": 5.303432428997127
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n465-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5581503528497295,
+          "wape": 0.5708075786406436
+        },
+        "candidate_ms": {
+          "mape": 0.5581503528497295,
+          "wape": 0.5708075786406436
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n465-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 17.161939359599437,
+          "wape": 17.168377434969386
+        },
+        "candidate_ms": {
+          "mape": 17.090736473820314,
+          "wape": 17.09718008299371
+        }
+      },
+      "mape_change_pp": -0.07120288577912248
+    },
+    {
+      "condition": "mixed-n465-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.358341138004464,
+          "wape": 5.358397537308799
+        },
+        "candidate_ms": {
+          "mape": 5.358341138004464,
+          "wape": 5.358397537308799
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n481-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.543715960714927,
+          "wape": 0.556677748498865
+        },
+        "candidate_ms": {
+          "mape": 0.543715960714927,
+          "wape": 0.556677748498865
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n481-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 17.04218891986244,
+          "wape": 17.04415999744887
+        },
+        "candidate_ms": {
+          "mape": 17.10457064336488,
+          "wape": 17.10654023876156
+        }
+      },
+      "mape_change_pp": 0.06238172350244042
+    },
+    {
+      "condition": "mixed-n481-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.287227568717191,
+          "wape": 5.287254068296259
+        },
+        "candidate_ms": {
+          "mape": 5.287227568717191,
+          "wape": 5.287254068296259
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n497-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.7529880043007692,
+          "wape": 0.7772182529861206
+        },
+        "candidate_ms": {
+          "mape": 0.7529880043007692,
+          "wape": 0.7772182529861206
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n497-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 17.040886777182838,
+          "wape": 17.042109725455465
+        },
+        "candidate_ms": {
+          "mape": 15.751712248046992,
+          "wape": 15.752954200787027
+        }
+      },
+      "mape_change_pp": -1.2891745291358454
+    },
+    {
+      "condition": "mixed-n497-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.802539055345361,
+          "wape": 5.807264726992328
+        },
+        "candidate_ms": {
+          "mape": 5.802539055345361,
+          "wape": 5.807264726992328
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n511-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.6019416870971508,
+          "wape": 0.6177613982060252
+        },
+        "candidate_ms": {
+          "mape": 0.6019416870971508,
+          "wape": 0.6177613982060252
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n511-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 15.634925671225165,
+          "wape": 15.638114824433279
+        },
+        "candidate_ms": {
+          "mape": 15.634925671225165,
+          "wape": 15.638114824433279
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n511-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.320335952928842,
+          "wape": 5.320529258755185
+        },
+        "candidate_ms": {
+          "mape": 5.320335952928842,
+          "wape": 5.320529258755185
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n512-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5896260827572475,
+          "wape": 0.6035437698284791
+        },
+        "candidate_ms": {
+          "mape": 0.5896260827572475,
+          "wape": 0.6035437698284791
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n512-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 15.346096825953252,
+          "wape": 15.346328029749143
+        },
+        "candidate_ms": {
+          "mape": 15.346096825953252,
+          "wape": 15.346328029749143
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n512-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.2675897097130235,
+          "wape": 5.267832737053516
+        },
+        "candidate_ms": {
+          "mape": 5.2675897097130235,
+          "wape": 5.267832737053516
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n513-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5884086506335346,
+          "wape": 0.6047639525363963
+        },
+        "candidate_ms": {
+          "mape": 0.5884086506335346,
+          "wape": 0.6047639525363963
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n513-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 21.533858723210873,
+          "wape": 21.533921156985514
+        },
+        "candidate_ms": {
+          "mape": 21.533858723210873,
+          "wape": 21.533921156985514
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n513-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.322320766354331,
+          "wape": 5.322377194907379
+        },
+        "candidate_ms": {
+          "mape": 5.322320766354331,
+          "wape": 5.322377194907379
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n63-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5509267358820193,
+          "wape": 0.5656765846012264
+        },
+        "candidate_ms": {
+          "mape": 0.5509267358820193,
+          "wape": 0.5656765846012264
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n63-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 10.588862888816694,
+          "wape": 10.600260189526375
+        },
+        "candidate_ms": {
+          "mape": 10.588862888816694,
+          "wape": 10.600260189526375
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n63-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.3556109614734755,
+          "wape": 5.355627714835216
+        },
+        "candidate_ms": {
+          "mape": 5.3556109614734755,
+          "wape": 5.355627714835216
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n64-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5584314006133204,
+          "wape": 0.5717958520499243
+        },
+        "candidate_ms": {
+          "mape": 0.5584314006133204,
+          "wape": 0.5717958520499243
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n64-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 11.742022969429868,
+          "wape": 11.796257839434508
+        },
+        "candidate_ms": {
+          "mape": 11.742022969429868,
+          "wape": 11.796257839434508
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n64-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.555781849302866,
+          "wape": 5.557399597478289
+        },
+        "candidate_ms": {
+          "mape": 5.555781849302866,
+          "wape": 5.557399597478289
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n65-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.5598571811655351,
+          "wape": 0.5713031786327426
+        },
+        "candidate_ms": {
+          "mape": 0.5598571811655351,
+          "wape": 0.5713031786327426
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n65-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 13.705063816504424,
+          "wape": 13.705681355461566
+        },
+        "candidate_ms": {
+          "mape": 13.705063816504424,
+          "wape": 13.705681355461566
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n65-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.319073040740881,
+          "wape": 5.319143259300617
+        },
+        "candidate_ms": {
+          "mape": 5.319073040740881,
+          "wape": 5.319143259300617
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n817-b8-cap512",
+      "phase": "decode",
+      "batches": 186,
+      "padded_batches": 21,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.6094906561517597,
+          "wape": 0.6311685984664773
+        },
+        "candidate_ms": {
+          "mape": 0.6094906561517597,
+          "wape": 0.6311685984664773
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n817-b8-cap512",
+      "phase": "mixed",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 14.509769760583549,
+          "wape": 14.510589876489329
+        },
+        "candidate_ms": {
+          "mape": 14.509769760583549,
+          "wape": 14.510589876489329
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "mixed-n817-b8-cap512",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.442524924597059,
+          "wape": 5.442799313366888
+        },
+        "candidate_ms": {
+          "mape": 5.442524924597059,
+          "wape": 5.442799313366888
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "prefill-n129",
+      "phase": "decode",
+      "batches": 21,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.47482005341971645,
+          "wape": 0.475263709396933
+        },
+        "candidate_ms": {
+          "mape": 0.47482005341971645,
+          "wape": 0.475263709396933
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "prefill-n129",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 30.320252956458514,
+          "wape": 30.387151763061702
+        },
+        "candidate_ms": {
+          "mape": 30.320252956458514,
+          "wape": 30.387151763061702
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "prefill-n17",
+      "phase": "decode",
+      "batches": 21,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.15921368164525213,
+          "wape": 0.1594563669219929
+        },
+        "candidate_ms": {
+          "mape": 0.15921368164525213,
+          "wape": 0.1594563669219929
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "prefill-n17",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 3,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 5.996885135663601,
+          "wape": 5.999856292437247
+        },
+        "candidate_ms": {
+          "mape": 5.996885135663601,
+          "wape": 5.999856292437247
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "prefill-n513",
+      "phase": "decode",
+      "batches": 21,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 0.47991785466870046,
+          "wape": 0.481509607498623
+        },
+        "candidate_ms": {
+          "mape": 0.47991785466870046,
+          "wape": 0.481509607498623
+        }
+      },
+      "mape_change_pp": 0.0
+    },
+    {
+      "condition": "prefill-n513",
+      "phase": "prefill",
+      "batches": 3,
+      "padded_batches": 0,
+      "metrics": {
+        "predicted_ms": {
+          "mape": 21.210509612588975,
+          "wape": 21.211550017818674
+        },
+        "candidate_ms": {
+          "mape": 21.210509612588975,
+          "wape": 21.211550017818674
+        }
+      },
+      "mape_change_pp": 0.0
+    }
+  ],
+  "regressions": [],
+  "workload_macro_mean_mape_change_pp": -0.08695863210538342,
+  "workload_cluster_bootstrap_95_percent_interval_pp": [
+    -0.15695665456101027,
+    -0.028456722075328
+  ],
+  "limits": [
+    "Single model and deployment; no cross-model generalization claim.",
+    "Synchronized engine-step wall time; no full request-stream simulation.",
+    "Negative delta means improvement. No residual calibration or refitting.",
+    "Existing four verified linear signatures retained. Other operations untouched.",
+    "Probe runs excluded from accuracy labels. Bootstrap is over workload conditions."
+  ]
+}
